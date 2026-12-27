@@ -28,8 +28,7 @@ numeric tables are caller-injected.
 | Platform | aptX Adaptive | aptX Lossless | Mechanism |
 |---|---|---|---|
 | **Linux** | 🎯 our encoder (bit-exact) | 🎯 same track | PipeWire/spa codec plugin; stock BlueZ |
-| **Android — Snapdragon** | 🎯 module APK builds; hook sites pending device sessions | 🎯 same encoder track | LSPosed module hooking the BT stack codec table + our encoder |
-| **Android — Exynos / MTK** | 🎯 same AOSP Fluoride hook (pattern-scanned); vendor-stack adapters only where a fork diverges | 🎯 same track | same encoder on CPU; no per-SoC encoder split |
+| **Android** | 🎯 one CPU encoder + one pattern-scanned AOSP Fluoride codec-table hook; QTI gate map traced on alioth (hook pending device session), Exynos/MTK unverified (no device yet) | 🎯 same encoder track | LSPosed module; a small vendor-stack adapter (e.g. QTI offload gate) only where a fork actually diverges |
 
 ## Layout
 
