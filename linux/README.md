@@ -40,11 +40,12 @@ The script runs the same gates as CI: `cargo fmt --check`,
 2. **PipeWire spa plugin** — a codec plugin wrapping the FFI backend
    (BlueZ D-Bus for codec negotiation; standard PipeWire spa codec-plugin
    shape).
-3. **Real-time check** — benchmark the front-end at real frame sizes
-   (`crates/aptx-bench` SCALE mode; region sizing pass pending) and profile
-   the quantize/pipeline hot loops for SIMD (`portable_simd` is still
-   nightly on 1.100 — the plan is a scoped-`unsafe` `aptx-simd` crate with
-   a safe API + scalar fallback; integer SIMD is bit-exact by construction).
+3. **Real-time check** — `aptx-bench scale` runs the process path at
+   n=8..64; `aptx-bench simd` compares the portable-SIMD kernels
+   (`crates/aptx-simd`, `std::simd`, pinned nightly in
+   `rust-toolchain.toml`, integer-only so bit-exact by construction)
+   against their scalar references. `grice_setup` already uses the SIMD
+   fold/sum kernels; profiling the quantize/pipeline hot loops is ongoing.
 
 ## Why not wrap the vendor `.so` directly on Linux
 

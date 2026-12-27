@@ -162,10 +162,25 @@ pattern-signature based, anchored on the string xrefs above.
    codec-slot/encoder-interface helpers — the FDK-AAC exports in the same
    library prove the slot machinery exists.
 
-Next RE steps: (1) identify the codec-config struct behind `+0x4e4/+0x518`
-and the capability-bitmap layout; (2) the framework-side property parser
-token format; (3) convert regions into pattern signatures; (4) run the
-property experiment on-device (temp root, BT bounce only — never reboot).
+**Framework-side hook chain (decoded 2026-12-27 from `Bluetooth.apk`
+classes.dex via `dexdump`, no native offset needed):**
+
+| Method (Java, `com.android.bluetooth.*`) | Role |
+|---|---|
+| `AdapterProperties.updateSocFeatureSupport(byte[])` | sets `mSplitA2DPSourceAPTXADAPTIVE` from `byte[2] & 0x40` |
+| `AdapterService.isSplitA2DPSourceAPTXADAPTIVE()` | `socName == "cherokee"` special case, else reads the `AdapterProperties` boolean |
+| `Vendor.init()` / `Vendor.getA2apOffloadCapability()` | `a2dpOffloadCap` from native `getA2apOffloadCapabilityNative()` (`persist.bluetooth.a2dp_offload.cap`) |
+| `A2dpCodecConfig.assignCodecConfigPriorities()` | enables Adaptive priority only if `isSplitA2DPSourceAPTXADAPTIVE()` is true **and** the cap string contains `"aptxadaptiver2"`; otherwise logs `"Disable Aptx Adaptive. Entry not present in offload property"` and sets priority `-1` |
+
+`AptxForgeModule.kt` therefore installs **two Java-layer hook sites**
+(class/method resolved at runtime, optional on each firmware):
+`AdapterService.isSplitA2DPSourceAPTXADAPTIVE` + `AdapterProperties.isSplitA2DPSourceAPTXADAPTIVE`
+-> `true`, and `Vendor.getA2apOffloadCapability` -> append `aptxadaptiver2`
+when missing. These names are AOSP Fluoride family, not QTI native offsets.
+
+Next RE steps: (1) convert the native QTI gate regions into pattern
+signatures as a fallback adapter; (2) validate the two Java hooks on-device
+(temp root, no reboot).
 
 ## Testing safety
 
