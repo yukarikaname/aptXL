@@ -55,17 +55,20 @@ Magisk / KernelSU / APatch  (root + Zygisk)   ← prerequisite
 ```
 
 The encoder is linked into the APK as a JNI `.so` (`libaptxforge_enc.so`),
-built from this repo's `crates/aptx-r3` via `crates/aptx-enc-ffi` — no
+built from this repo's `crates/aptx-r3` via `crates/aptx-android-jni` — no
 separate installation step.
 
 ## Encoder backend
 
-`libaptxforge_enc.so` wraps the in-repo Rust encoder (`crates/aptx-r3`
-through `crates/aptx-enc-ffi`): pure Rust, `no_std`, allocation-free core
-⇒ builds for Android arm64-v8a / x86_64 via
-`android/scripts/build-encoder.sh` without NDK friction. Numeric tables are
-caller-injected from a user-supplied vendor library (see root `README.md`
-§"Vendor material policy").
+`libaptxforge_enc.so` is built from the Rust `jni` crate entry points in
+`crates/aptx-android-jni` (`Java_io_github_yukarikaname_aptxforge_EncoderBridge_*`),
+calling the in-repo Rust encoder (`crates/aptx-r3`) directly: pure Rust,
+`no_std`, allocation-free core ⇒ builds for Android arm64-v8a / x86_64 via
+`android/scripts/build-encoder.sh` without NDK friction. The Java/Kotlin path
+never goes through a generic C ABI or a C++ JNI shim; `crates/aptx-enc-ffi`
+remains only for a native C++ hook layer that must call the encoder
+in-process. Numeric tables are caller-injected from a user-supplied vendor
+library (see root `README.md` §"Vendor material policy").
 
 Lossless/ULL: covered by the same v3 encoder track (`crates/aptx-r3`;
 `docs/ARCHITECTURE.md` §5). The v3 API surface (`aptX3Encode_*`) and config
@@ -311,12 +314,13 @@ android/
       java_init.list               io.github.yukarikaname.aptxforge.AptxForgeModule
       scope.list                   com.android.bluetooth
     src/main/kotlin/io/github/yukarikaname/aptxforge/
-      AptxForgeModule.kt           XposedModule entry: logs framework info, loads native bridge
+      AptxForgeModule.kt           XposedModule entry: logs framework info, loads bridges
       NativeBridge.kt              System.loadLibrary("aptxforge") + probe()
+      EncoderBridge.kt             System.loadLibrary("aptxforge_enc") + probe/abi/caps
     src/main/cpp/
       CMakeLists.txt               target aptxforge (SHARED)
       native_bridge.cpp            JNI_OnLoad + probe() — placeholder for codec-table hooks
-  encoder/                         (later) Rust JNI wrapper crate → libaptxforge_enc.so
+    src/main/jniLibs/<abi>/        gitignored: staged libaptxforge_enc.so (Rust JNI)
   local.properties                 gitignored: sdk.dir, cmake.dir (host paths)
 ```
 
@@ -326,6 +330,7 @@ temporary root), not guessed.
 
 ### Build
 
+    ./android/scripts/build-encoder.sh   # Rust JNI lib → jniLibs/arm64-v8a
     cd android
     ./gradlew :app:assembleDebug     # → app/build/outputs/apk/debug/app-debug.apk
 
@@ -376,27 +381,30 @@ Setup (machine-independent — point the environment at your own SDK):
   --target aarch64-linux-android` succeeds (the crate is `no_std` core-only;
   the FFI crate + CMake↔cargo integration is the next increment).
 
-### Encoder FFI boundary (cross-compile verified 2026-12-27)
+### Encoder JNI boundary (Rust `jni` crate)
 
-`crates/aptx-enc-ffi` is the C-ABI boundary crate: `aptx-r3` stays
-`#![no_std]` + `#![forbid(unsafe_code)]`, and `unsafe` lives ONLY in the
-exported `extern "C"` functions here. v1 surface (honest scope — probe
-only, no encode bit is claimed):
+`crates/aptx-android-jni` is the Android boundary proper: Kotlin
+`EncoderBridge` declares `external fun` methods and the Rust cdylib
+`libaptxforge_enc.so` exports the matching `Java_..._EncoderBridge_*`
+symbols directly (no generic C-ABI crate or C++ JNI shim on this path).
+v1 surface (honest scope — probe only, no encode bit is claimed):
 
-```c
-uint32_t aptxforge_abi_version(void);   /* = 1 */
-uint32_t aptxforge_capabilities(void);  /* bit0 = CAP_PROBE */
-int32_t  aptxforge_info(AptxForgeInfo *out); /* size-checked, null-safe */
+```
+EncoderBridge.probe(): String      /* "aptxforge-enc 0.1.0 (abi=1, ...)" */
+EncoderBridge.abiVersion(): Int    /* = 1 */
+EncoderBridge.capabilities(): Int  /* bit0 = CAP_PROBE */
 ```
 
-Build the Android `.so` (NDK r29 clang, minSdk 26):
+Build the Android `.so` (NDK r29 clang, minSdk 26) and stage it under
+`android/app/src/main/jniLibs/<abi>/`:
 
     ./android/scripts/build-encoder.sh
-    # → target/aarch64-linux-android/release/libaptx_enc_ffi.so
+    # → target/aarch64-linux-android/release/libaptxforge_enc.so
+    # → android/app/src/main/jniLibs/arm64-v8a/libaptxforge_enc.so
 
-Verified: ELF aarch64 shared object, `llvm-nm -D` shows all three
-`aptxforge_*` symbols exported. 6/6 host unit tests (null/small-struct
-rejection, capability honesty, core linkage). Gradle packaging of this
-`.so` into the APK wires in with the FIRST real entry point (a probe-only
-`.so` in the APK adds size, not function); the struct's `size` field is
-the forward-compat versioning mechanism.
+`crates/aptx-enc-ffi` remains the C-ABI boundary crate for a native C++
+hook layer (`aptxforge_abi_version` / `aptxforge_capabilities` /
+`aptxforge_info`); `aptx-r3` stays `#![no_std]` +
+`#![forbid(unsafe_code)]`, with `unsafe` confined to the boundary crates.
+Gradle packaging of the JNI `.so` into the APK wires in with the FIRST real
+entry point (a probe-only `.so` in the APK adds size, not function).

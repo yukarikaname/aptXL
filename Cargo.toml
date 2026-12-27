@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/aptx-r3", "crates/aptx-enc-ffi", "crates/aptx-bench", "crates/aptx-simd"]
+members = ["crates/aptx-r3", "crates/aptx-enc-ffi", "crates/aptx-android-jni", "crates/aptx-bench", "crates/aptx-simd"]
 resolver = "3"
 
 [workspace.package]

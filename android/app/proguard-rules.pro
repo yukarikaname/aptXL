@@ -21,3 +21,8 @@
 -keepclasseswithmembernames class io.github.yukarikaname.aptxforge.NativeBridge {
     native <methods>;
 }
+
+# Rust JNI exports in libaptxforge_enc.so bind to EncoderBridge by name.
+-keepclasseswithmembernames class io.github.yukarikaname.aptxforge.EncoderBridge {
+    native <methods>;
+}

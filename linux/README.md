@@ -33,13 +33,16 @@ The script runs the same gates as CI: `cargo fmt --check`,
 
 ## Next steps (productization)
 
-1. **FFI encode wiring** — `crates/aptx-enc-ffi` currently exposes
-   `abi_version`/`capabilities`; the encode entry points (frame in →
-   A2DP payload out) land here, then the `.so` is shared by every consumer
-   (Android JNI shim, Linux PipeWire plugin, CLI tools).
-2. **PipeWire spa plugin** — a codec plugin wrapping the FFI backend
-   (BlueZ D-Bus for codec negotiation; standard PipeWire spa codec-plugin
-   shape).
+1. **Rust encode API** — once the end-to-end PCM→packet path in
+   `crates/aptx-r3` lands (framing / double-buffer roll), expose a Rust
+   encode session API directly from the core (frame in → A2DP payload out).
+   Linux consumes that Rust API directly — no C ABI / FFI on this side.
+   Android's Kotlin bridge calls the same Rust core through
+   `crates/aptx-android-jni` (Rust `jni` crate exports); the C-ABI crate
+   `crates/aptx-enc-ffi` is reserved only for a native C++ hook layer that
+   must call the encoder in-process.
+2. **PipeWire integration (Rust)** — a Rust codec source/plugin using the
+   `aptx-r3` Rust API directly (stock BlueZ for codec negotiation).
 3. **Real-time check** — `aptx-bench scale` runs the process path at
    n=8..64; `aptx-bench simd` compares the portable-SIMD kernels
    (`crates/aptx-simd`, `std::simd`, pinned nightly in

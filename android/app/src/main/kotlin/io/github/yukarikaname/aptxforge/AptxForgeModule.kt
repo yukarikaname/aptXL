@@ -51,6 +51,13 @@ class AptxForgeModule : XposedModule() {
         } else {
             log(Log.WARN, TAG, "native bridge unavailable — only Java-layer hooks would work")
         }
+
+        val encoder = EncoderBridge.load()
+        if (encoder != null) {
+            log(Log.INFO, TAG, "encoder bridge: $encoder")
+        } else {
+            log(Log.WARN, TAG, "encoder bridge unavailable — hook-only mode")
+        }
     }
 
     override fun onPackageReady(param: PackageReadyParam) {

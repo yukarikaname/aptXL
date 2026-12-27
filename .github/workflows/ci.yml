@@ -33,8 +33,8 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo run --release -p aptx-bench process
 
-  linux-ffi:
-    name: linux ffi (x86_64 + aarch64 cross-build)
+  linux-rust:
+    name: linux rust (x86_64 + aarch64 cross-build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,17 +43,13 @@ jobs:
           toolchain: nightly-2026-12-22 # sync: rust-toolchain.toml
           targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@v2
-      - name: native x86_64
-        run: cargo build --release -p aptx-enc-ffi --target x86_64-unknown-linux-gnu
-      - name: install cross toolchain
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-      - name: aarch64 cross-build
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release -p aptx-enc-ffi --target aarch64-unknown-linux-gnu
+      - name: native x86_64 (pure Rust core, no C ABI)
+        run: cargo build --release -p aptx-r3 --target x86_64-unknown-linux-gnu
+      - name: aarch64 cross-build (pure Rust core, no C ABI)
+        run: cargo build --release -p aptx-r3 --target aarch64-unknown-linux-gnu
 
-  android-ffi:
-    name: android ffi (${{ matrix.abi }})
+  android-jni:
+    name: android jni (${{ matrix.abi }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -76,8 +72,8 @@ jobs:
         run: |
           TRIPLE=$([ "${{ matrix.abi }}" = "arm64-v8a" ] && echo aarch64-linux-android || echo x86_64-linux-android)
           "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D \
-            "target/$TRIPLE/release/libaptx_enc_ffi.so" | grep aptxforge
+            "target/$TRIPLE/release/libaptxforge_enc.so" | grep Java_io_github_yukarikaname_aptxforge_EncoderBridge_
       - uses: actions/upload-artifact@v7
         with:
-          name: libaptx_enc_ffi-${{ matrix.abi }}
-          path: target/${{ matrix.abi == 'arm64-v8a' && 'aarch64-linux-android' || 'x86_64-linux-android' }}/release/libaptx_enc_ffi.so
+          name: libaptxforge_enc-${{ matrix.abi }}
+          path: target/${{ matrix.abi == 'arm64-v8a' && 'aarch64-linux-android' || 'x86_64-linux-android' }}/release/libaptxforge_enc.so

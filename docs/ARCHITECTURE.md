@@ -44,8 +44,8 @@ x86_64/aarch64 hosts with no vendor binary at runtime.
 Productization path (see `linux/README.md`):
 
 - Linux consumes `crates/aptx-r3` directly as a Rust library — no C ABI /
-  FFI layer on this side (`crates/aptx-enc-ffi` is only the Android JNI
-  boundary).
+  FFI layer on this side (`crates/aptx-enc-ffi` is only for a native C++
+  hook layer on Android).
 - PipeWire integration — Rust code using `aptx-r3` directly; stock BlueZ
   for codec negotiation; adaptive bitrate driven by PipeWire backlog (R1
   levels: 318/364/427 kbps at 16/14/12 ms; LL 265 kbps).
@@ -79,15 +79,18 @@ binary at runtime.
 │ │ │
 │ ▼ │
 │ libaptxforge_enc.so (aarch64 / x86_64) │
-│ └─ crates/aptx-enc-ffi + crates/aptx-r3 (no_std Rust, allocation-free) │
+│ └─ crates/aptx-android-jni (Rust jni) + crates/aptx-r3 (no_std) │
 │ + tables injected from user-supplied vendor.so (never committed) │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Encoder backend decision:** link `crates/aptx-r3` through
-  `crates/aptx-enc-ffi` into the APK's JNI `.so`. It is pure Rust with an
-  allocation-free core ⇒ builds for Android arm64-v8a / x86_64 via
-  `android/scripts/build-encoder.sh`.
+- **Encoder backend decision:** the Kotlin side calls JNI symbols exported
+  directly from Rust by `crates/aptx-android-jni` (the `jni` crate,
+  `Java_..._EncoderBridge_*`), which calls `crates/aptx-r3` directly — no
+  generic C-ABI crate or C++ JNI shim in between. `crates/aptx-enc-ffi`
+  remains only as the boundary for a native C++ hook layer that must invoke
+  the encoder in-process. Pure Rust with an allocation-free core ⇒ builds
+  for Android arm64-v8a / x86_64 via `android/scripts/build-encoder.sh`.
 - **Hook targets per OEM** (research plan, `android/README.md`):
   Samsung `libbluetooth_jni.so` (Exynos *and* Snapdragon — the gate is
   software for Exynos-era stacks), QTI `libbluetooth_qti.so` (Snapdragon
@@ -1254,7 +1257,8 @@ aptXL/
  reader, Exp-Golomb writers, R3 quantizer,
  Golomb-Rice encoder/decoder, entropy search,
  GRice composer, framing
- aptx-enc-ffi/ C-ABI boundary (the only crate with unsafe)
+ aptx-android-jni/ Android JNI exports (Rust jni crate → libaptxforge_enc.so)
+ aptx-enc-ffi/ C-ABI boundary for a native C++ hook layer
  aptx-bench/ benchmark harness
  tools/
  validate_r3/ vendor quantizer qemu probe (see its README)

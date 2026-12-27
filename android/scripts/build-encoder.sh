@@ -1,8 +1,10 @@
 #!/bin/sh
-# Cross-compile the encoder FFI boundary (crates/aptx-enc-ffi) for Android
-# with the NDK's clang/llvm-ar.
+# Cross-compile the Rust JNI encoder backend (crates/aptx-android-jni) for
+# Android with the NDK's clang/llvm-ar, and stage the .so for Gradle packaging.
 #
-# Output: target/<triple>/release/libaptx_enc_ffi.so
+# Output:
+#   target/<triple>/release/libaptxforge_enc.so
+#   android/app/src/main/jniLibs/<abi>/libaptxforge_enc.so   (gitignored)
 #
 # Env:
 #   ANDROID_NDK_HOME | ANDROID_NDK_ROOT   NDK root (explicit; wins over all)
@@ -94,5 +96,9 @@ eval "export CARGO_TARGET_${UP}_LINKER=\"\$BIN/${TRIPLE}${API}-clang\""
 eval "export CARGO_TARGET_${UP}_AR=\"\$BIN/llvm-ar\""
 
 cd "$REPO"
-cargo build -p aptx-enc-ffi --target "$TRIPLE" --release "$@"
-echo "output: target/$TRIPLE/release/libaptx_enc_ffi.so"
+cargo build -p aptx-android-jni --target "$TRIPLE" --release "$@"
+LIB="target/$TRIPLE/release/libaptxforge_enc.so"
+mkdir -p "android/app/src/main/jniLibs/$ABI"
+cp "$LIB" "android/app/src/main/jniLibs/$ABI/libaptxforge_enc.so"
+echo "output: $LIB"
+echo "staged: android/app/src/main/jniLibs/$ABI/libaptxforge_enc.so"
