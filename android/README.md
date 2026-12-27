@@ -172,7 +172,7 @@ classes.dex via `dexdump`, no native offset needed):**
 | `Vendor.init()` / `Vendor.getA2apOffloadCapability()` | `a2dpOffloadCap` from native `getA2apOffloadCapabilityNative()` (`persist.bluetooth.a2dp_offload.cap`) |
 | `A2dpCodecConfig.assignCodecConfigPriorities()` | enables Adaptive priority only if `isSplitA2DPSourceAPTXADAPTIVE()` is true **and** the cap string contains `"aptxadaptiver2"`; otherwise logs `"Disable Aptx Adaptive. Entry not present in offload property"` and sets priority `-1` |
 
-`AptxForgeModule.kt` therefore installs **two Java-layer hook sites**
+`AptxForgeModule.kt` therefore installs **three Java-layer hook methods**
 (class/method resolved at runtime, optional on each firmware):
 `AdapterService.isSplitA2DPSourceAPTXADAPTIVE` + `AdapterProperties.isSplitA2DPSourceAPTXADAPTIVE`
 -> `true`, and `Vendor.getA2apOffloadCapability` -> append `aptxadaptiver2`

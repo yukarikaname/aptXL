@@ -43,11 +43,12 @@ x86_64/aarch64 hosts with no vendor binary at runtime.
 
 Productization path (see `linux/README.md`):
 
-- `crates/aptx-enc-ffi` — C-ABI boundary (`aptxforge_*`); currently the
-  abi/capabilities surface, encode entry points next.
-- PipeWire/spa codec plugin — wraps the FFI backend; stock BlueZ for codec
-  negotiation; adaptive bitrate driven by PipeWire backlog (R1 levels:
-  318/364/427 kbps at 16/14/12 ms; LL 265 kbps).
+- Linux consumes `crates/aptx-r3` directly as a Rust library — no C ABI /
+  FFI layer on this side (`crates/aptx-enc-ffi` is only the Android JNI
+  boundary).
+- PipeWire integration — Rust code using `aptx-r3` directly; stock BlueZ
+  for codec negotiation; adaptive bitrate driven by PipeWire backlog (R1
+  levels: 318/364/427 kbps at 16/14/12 ms; LL 265 kbps).
 - Numeric tables: caller-injected from a user-supplied vendor library
   (Snapdragon `dsp` partition or full OTA), checksum-gated extraction.
 

@@ -19,15 +19,15 @@ numeric tables are caller-injected.
 | `crates/aptx-enc-ffi` — C-ABI boundary | abi/capabilities surface; encode wiring next |
 | `crates/aptx-simd` — portable-SIMD kernels | `fold_i32` / `block_sums_u64` / `sum_folded_u64` wired into `grice_setup`; bit-exact vs scalar, `no_std`, no `unsafe` |
 | `crates/aptx-bench` — benchmark harness | true-seed baseline + `simd` mode (scalar vs SIMD comparison) |
-| Android — LSPosed module APK | builds (arm64-v8a + x86_64 native libs, `libxposed/api` 102); QTI-stack gate map traced on-device, hook sites pending |
-| Linux — native verification | green (Fedora 45 x86_64); PipeWire plugin planned |
+| Android — LSPosed module APK | builds (arm64-v8a + x86_64 native libs, `libxposed/api` 102); Java-layer gate hooks validated on-device (alioth, 3/3, aptX-adaptive priority 9001); native QTI pattern-scan adapter pending |
+| Linux — native verification | green (Fedora 45 x86_64); consumes `crates/aptx-r3` directly as pure Rust (no C ABI/FFI); PipeWire integration planned |
 | CI / releases | GitHub Actions (fmt, clippy `-D warnings`, tests, cross-builds); tag-triggered immutable-safe releases |
 
 ## Platform targets
 
 | Platform | aptX Adaptive | aptX Lossless | Mechanism |
 |---|---|---|---|
-| **Linux** | 🎯 our encoder (bit-exact) | 🎯 same track | PipeWire/spa codec plugin; stock BlueZ |
+| **Linux** | 🎯 our encoder (bit-exact) | 🎯 same track | pure-Rust `aptx-r3` integration + PipeWire; stock BlueZ |
 | **Android** | 🎯 one CPU encoder + one pattern-scanned AOSP Fluoride codec-table hook; QTI gate map traced on alioth (hook pending device session), Exynos/MTK unverified (no device yet) | 🎯 same encoder track | LSPosed module; a small vendor-stack adapter (e.g. QTI offload gate) only where a fork actually diverges |
 
 ## Layout
@@ -36,7 +36,7 @@ numeric tables are caller-injected.
 |---|---|
 | [`crates/aptx-r3/`](crates/aptx-r3) | the encoder: bit writer, Exp-Golomb/Rice, R3 quantizer, entropy search, GRice composer, framing (no vendor tables committed) |
 | [`crates/aptx-simd/`](crates/aptx-simd) | portable-SIMD integer kernels (`std::simd`, nightly-only; toolchain pinned in `rust-toolchain.toml`) |
-| [`crates/aptx-enc-ffi/`](crates/aptx-enc-ffi) | C-ABI boundary (`aptxforge_*`); the only crate with `unsafe` |
+| [`crates/aptx-enc-ffi/`](crates/aptx-enc-ffi) | Android JNI C-ABI boundary (`aptxforge_*`); the only crate with `unsafe` — Linux does not use it |
 | [`crates/aptx-bench/`](crates/aptx-bench) | benchmark harness (dev tool) |
 | [`android/`](android/README.md) | single LSPosed module APK: build recipe, per-OEM hook-target research plan, on-device field maps |
 | [`linux/`](linux/README.md) | native verification + PipeWire plugin plan |
