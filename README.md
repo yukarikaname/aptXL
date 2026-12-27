@@ -17,7 +17,8 @@ numeric tables are caller-injected.
 |---|---|
 | `crates/aptx-r3` — encoder core | **payload bit-exact vs vendor** (full readback parity, 122/122 tests); packet framing / double-buffer roll in progress |
 | `crates/aptx-enc-ffi` — C-ABI boundary | abi/capabilities surface; encode wiring next |
-| `crates/aptx-bench` — benchmark harness | true-seed baseline (front-end is the SIMD profiling target) |
+| `crates/aptx-simd` — portable-SIMD kernels | `fold_i32` / `block_sums_u64` / `sum_folded_u64` wired into `grice_setup`; bit-exact vs scalar, `no_std`, no `unsafe` |
+| `crates/aptx-bench` — benchmark harness | true-seed baseline + `simd` mode (scalar vs SIMD comparison) |
 | Android — LSPosed module APK | builds (arm64-v8a + x86_64 native libs, `libxposed/api` 102); QTI-stack gate map traced on-device, hook sites pending |
 | Linux — native verification | green (Fedora 45 x86_64); PipeWire plugin planned |
 | CI / releases | GitHub Actions (fmt, clippy `-D warnings`, tests, cross-builds); tag-triggered immutable-safe releases |
@@ -28,13 +29,14 @@ numeric tables are caller-injected.
 |---|---|---|---|
 | **Linux** | 🎯 our encoder (bit-exact) | 🎯 same track | PipeWire/spa codec plugin; stock BlueZ |
 | **Android — Snapdragon** | 🎯 module APK builds; hook sites pending device sessions | 🎯 same encoder track | LSPosed module hooking the BT stack codec table + our encoder |
-| **Android — Exynos / MTK** | 🎯 per-OEM hook tables (no vendor encoder on device — ours is the encoder) | 🎯 same track | same |
+| **Android — Exynos / MTK** | 🎯 same AOSP Fluoride hook (pattern-scanned); vendor-stack adapters only where a fork diverges | 🎯 same track | same encoder on CPU; no per-SoC encoder split |
 
 ## Layout
 
 | Path | What it is |
 |---|---|
 | [`crates/aptx-r3/`](crates/aptx-r3) | the encoder: bit writer, Exp-Golomb/Rice, R3 quantizer, entropy search, GRice composer, framing (no vendor tables committed) |
+| [`crates/aptx-simd/`](crates/aptx-simd) | portable-SIMD integer kernels (`std::simd`, nightly-only; toolchain pinned in `rust-toolchain.toml`) |
 | [`crates/aptx-enc-ffi/`](crates/aptx-enc-ffi) | C-ABI boundary (`aptxforge_*`); the only crate with `unsafe` |
 | [`crates/aptx-bench/`](crates/aptx-bench) | benchmark harness (dev tool) |
 | [`android/`](android/README.md) | single LSPosed module APK: build recipe, per-OEM hook-target research plan, on-device field maps |
@@ -43,6 +45,10 @@ numeric tables are caller-injected.
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | full design + the instruction-level decode chain of the v3 encoder |
 
 ## Build & test
+
+The toolchain is pinned to a dated nightly in `rust-toolchain.toml` (the
+`portable_simd` feature used by `aptx-simd` is nightly-only; CI mirrors the
+same channel).
 
 ```sh
 cargo test --release --workspace        # 122 tests, host

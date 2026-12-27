@@ -1,0 +1,9 @@
+[package]
+name = "aptx-simd"
+description = "Portable-SIMD integer helpers for the aptXL encoder (bit-exact, no unsafe)"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

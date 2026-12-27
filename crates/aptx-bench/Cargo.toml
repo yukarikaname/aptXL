@@ -4,11 +4,11 @@ description = "aptx-r3 encoder benchmark harness (dev tool, not shipped)"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
 publish = false
 
 [dependencies]
 aptx-r3 = { path = "../aptx-r3" }
+aptx-simd = { path = "../aptx-simd" }
 
 [lints]
 workspace = true

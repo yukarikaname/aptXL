@@ -1,11 +1,12 @@
 [workspace]
-members = ["crates/aptx-r3", "crates/aptx-enc-ffi", "crates/aptx-bench"]
+members = ["crates/aptx-r3", "crates/aptx-enc-ffi", "crates/aptx-bench", "crates/aptx-simd"]
 resolver = "3"
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.85"
+# No MSRV: the toolchain is pinned via rust-toolchain.toml (nightly —
+# `portable_simd` in aptx-simd is nightly-only on the current line).
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

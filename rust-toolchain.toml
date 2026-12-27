@@ -1,0 +1,8 @@
+# Pinned nightly — the workspace uses `portable_simd` (std::simd), which is
+# nightly-only on the current release line. The date is pinned for
+# reproducible builds (CI + owner machines + the Linux distrobox); bump
+# deliberately, and keep the `dtolnay/rust-toolchain` inputs in
+# .github/workflows/{ci,release}.yml in sync with this channel.
+[toolchain]
+channel = "nightly-2026-12-22"
+components = ["rustfmt", "clippy"]

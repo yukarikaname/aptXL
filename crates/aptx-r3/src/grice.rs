@@ -93,18 +93,32 @@ pub fn grice_setup(
     for (b, sum_slot) in sums.iter_mut().enumerate().take(blocks) {
         let rows = (count - 16 * b).min(16);
         let base = 16 * b as i64;
-        let mut sum: u64 = 0;
-        for i in 0..rows {
-            let v = read_src(src, base + i as i64 * stride, stride)?;
-            let f = fold(v);
-            if pos >= folded.len() {
-                return Err(GriceError::FoldedTooSmall);
+        if pos + rows > folded.len() {
+            // Error path: keep the original row-by-row ordering so the
+            // source read and folded-capacity errors fire on the same row
+            // and earlier rows stay folded/written.
+            for i in 0..rows {
+                let v = read_src(src, base + i as i64 * stride, stride)?;
+                let f = fold(v);
+                if pos >= folded.len() {
+                    return Err(GriceError::FoldedTooSmall);
+                }
+                folded[pos] = f;
+                pos += 1;
             }
-            folded[pos] = f;
-            pos += 1;
-            sum += u64::from(f as u32);
+            continue;
         }
-        *sum_slot = sum;
+        // Hot path: gather the block's rows, then fold and sum with the
+        // portable-SIMD kernels (bit-exact with `fold` / the scalar sum).
+        let mut row_buf = [0i32; 16];
+        for (i, slot) in row_buf.iter_mut().enumerate().take(rows) {
+            *slot = read_src(src, base + i as i64 * stride, stride)?;
+        }
+        let block = &mut row_buf[..rows];
+        aptx_simd::fold_i32(block);
+        folded[pos..pos + rows].copy_from_slice(block);
+        pos += rows;
+        *sum_slot = aptx_simd::sum_folded_u64(block);
     }
     Ok(GriceSetupReport { blocks })
 }

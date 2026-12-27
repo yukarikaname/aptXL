@@ -212,10 +212,10 @@ impl BitBuffer {
     /// accumulator to the fresh state.
     fn drain_byte(&mut self, buf: &mut [u8]) {
         let off = self.write.wrapping_sub(self.desc.base);
-        if off >= 0 {
-            if let Some(b) = buf.get_mut(off as usize) {
-                *b = self.acc;
-            }
+        if off >= 0
+            && let Some(b) = buf.get_mut(off as usize)
+        {
+            *b = self.acc;
         }
         // Out-of-range writes are skipped: the vendor would write through
         // the raw pointer; the caller must size `buf` (house contract).

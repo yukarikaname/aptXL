@@ -267,6 +267,41 @@ fn main() {
             black_box(&r);
         });
     }
+    if mode == "all" || mode == "simd" {
+        // The aptx-simd kernels at the vendor's 64-block maximum (1024
+        // codes) — the grice front-end shape they target.
+        use aptx_simd::{block_sums_u64, block_sums_u64_scalar, fold_i32, fold_i32_scalar};
+        let codes: Vec<i32> = (0..1024i32)
+            .map(|i| (i.wrapping_mul(1103515245) ^ (i * 7)) % 4096 - 2048)
+            .collect();
+        let mut fold_buf = codes.clone();
+        let mut fold_ref = codes.clone();
+        fold_i32(&mut fold_buf);
+        fold_i32_scalar(&mut fold_ref);
+        assert_eq!(fold_buf, fold_ref, "simd fold drifted");
+        timeit("fold-1024", || {
+            fold_i32(&mut fold_buf);
+            black_box(&fold_buf);
+        });
+        timeit("fold-scalar", || {
+            fold_i32_scalar(&mut fold_ref);
+            black_box(&fold_ref);
+        });
+        let wide: Vec<u32> = fold_buf.iter().map(|&v| v as u32).collect();
+        let mut sums = [0u64; 64];
+        let mut sums_ref = [0u64; 64];
+        assert_eq!(block_sums_u64(&wide, &mut sums), 64);
+        assert_eq!(block_sums_u64_scalar(&wide, &mut sums_ref), 64);
+        assert_eq!(sums, sums_ref, "simd sums drifted");
+        timeit("bsums-1024", || {
+            block_sums_u64(&wide, &mut sums);
+            black_box(&sums);
+        });
+        timeit("bsums-scalar", || {
+            block_sums_u64_scalar(&wide, &mut sums_ref);
+            black_box(&sums_ref);
+        });
+    }
     if mode == "all" || mode == "scale" {
         for &n in &[8i32, 16, 32, 64] {
             let mut ctx = Ctx::fresh(n);
