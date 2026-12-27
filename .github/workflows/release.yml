@@ -1,0 +1,123 @@
+name: Release
+
+# Immutable-release compatible BY DESIGN:
+#   - a release is created exactly once, with all its final assets
+#     (--verify-tag, no draft mutation afterwards);
+#   - this workflow never edits, updates, or deletes a published release;
+#   - corrections ship as a NEW version tag (vX.Y.Z+1), never as an asset
+#     replacement.
+# (GitHub's org-level "Immutable releases" toggle, where available, only
+# reinforces this flow — nothing here depends on asset mutability.)
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ffi-android:
+    name: ffi android (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.abi == 'arm64-v8a' && 'aarch64-linux-android' || 'x86_64-linux-android' }}
+      - uses: Swatinem/rust-cache@v2
+      - name: build (portable NDK script)
+        run: ANDROID_ABI=${{ matrix.abi }} ANDROID_ABI_API=26 ./android/scripts/build-encoder.sh
+      - name: collect
+        run: |
+          mkdir -p dist
+          TRIPLE=$([ "${{ matrix.abi }}" = "arm64-v8a" ] && echo aarch64-linux-android || echo x86_64-linux-android)
+          cp "target/$TRIPLE/release/libaptx_enc_ffi.so" \
+            "dist/libaptx_enc_ffi-$TRIPLE.so"
+          ls -la dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffi-android-${{ matrix.abi }}
+          path: dist/
+
+  ffi:
+    name: ffi (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: install cross toolchain (aarch64 only)
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: build
+        env:
+          # aarch64-linux-gnu cross-link (native x86_64 ignores this var)
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release -p aptx-enc-ffi --target ${{ matrix.target }}
+      - name: collect
+        run: |
+          mkdir -p dist
+          find "target/${{ matrix.target }}/release" -maxdepth 1 \
+            -name 'libaptx_enc_ffi.*' -exec cp {} dist/ \;
+          ls -la dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffi-${{ matrix.target }}
+          path: dist/
+
+  android-apk:
+    name: module APK (debug, arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: build
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+      - name: collect
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk \
+            dist/aptxforge-module-debug-arm64.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-apk
+          path: dist/
+
+  release:
+    name: GitHub release
+    needs: [ffi-android, ffi, android-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+      - name: create release (single-shot, immutable-safe)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          find dist -type f | sort
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --generate-notes \
+            --title "${GITHUB_REF_NAME}" \
+            $(find dist -type f)
+          echo "release ${GITHUB_REF_NAME} published — do not edit; fix forward with a new tag"

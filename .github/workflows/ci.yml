@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: test
+        run: cargo test --release --workspace
+      - name: bench smoke (true-seed process path)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo run --release -p aptx-bench process
+
+  linux-ffi:
+    name: linux ffi (x86_64 + aarch64 cross-build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: native x86_64
+        run: cargo build --release -p aptx-enc-ffi --target x86_64-unknown-linux-gnu
+      - name: install cross toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: aarch64 cross-build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release -p aptx-enc-ffi --target aarch64-unknown-linux-gnu
+
+  android-ffi:
+    name: android ffi (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.abi == 'arm64-v8a' && 'aarch64-linux-android' || 'x86_64-linux-android' }}
+      - uses: Swatinem/rust-cache@v2
+      - name: NDK
+        run: |
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_ROOT"
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version | head -1
+      - name: build cdylib (portable NDK script)
+        run: ANDROID_ABI=${{ matrix.abi }} ANDROID_ABI_API=26 ./android/scripts/build-encoder.sh
+      - name: verify export symbols
+        run: |
+          TRIPLE=$([ "${{ matrix.abi }}" = "arm64-v8a" ] && echo aarch64-linux-android || echo x86_64-linux-android)
+          "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D \
+            "target/$TRIPLE/release/libaptx_enc_ffi.so" | grep aptxforge
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libaptx_enc_ffi-${{ matrix.abi }}
+          path: target/${{ matrix.abi == 'arm64-v8a' && 'aarch64-linux-android' || 'x86_64-linux-android' }}/release/libaptx_enc_ffi.so

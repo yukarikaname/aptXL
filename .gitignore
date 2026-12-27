@@ -1,0 +1,40 @@
+# Rust / Cargo
+target/
+Cargo.lock
+
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+!debug.keystore
+
+# Native
+*.so
+*.o
+*.a
+obj/
+gen/
+
+# Vendored proprietary material — NEVER commit (owner rule)
+vendor-libs/
+*.edkcs
+*.po
+payload.bin
+*.img
+
+# Persistent scratch (traces, logs, disassembly dumps) — never commit
+.scratch/
+
+# Editor / OS
+.DS_Store
+*.swp
+.vscode/
+__pycache__/

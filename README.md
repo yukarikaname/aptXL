@@ -1,0 +1,75 @@
+# aptXL
+
+Independent reimplementation of Qualcomm's **aptX Adaptive** and **aptX
+Lossless (R3)** encoder in Rust, with Bluetooth stack integration for
+**Linux** and **Android**.
+
+The encoder is a `no_std`, allocation-free mirror of the vendor v3 encoder
+family, derived from instruction-level analysis of the vendor libraries and
+proven **bit-exact against them under QEMU**. This is not a clean-room
+implementation: it is an independent reimplementation based on reverse
+engineering. No proprietary binaries or tables are distributed — ever;
+numeric tables are caller-injected.
+
+## Status
+
+| Component | State |
+|---|---|
+| `crates/aptx-r3` — encoder core | **payload bit-exact vs vendor** (full readback parity, 122/122 tests); packet framing / double-buffer roll in progress |
+| `crates/aptx-enc-ffi` — C-ABI boundary | abi/capabilities surface; encode wiring next |
+| `crates/aptx-bench` — benchmark harness | true-seed baseline (front-end is the SIMD profiling target) |
+| Android — LSPosed module APK | builds (arm64-v8a + x86_64 native libs, `libxposed/api` 102); QTI-stack gate map traced on-device, hook sites pending |
+| Linux — native verification | green (Fedora 45 x86_64); PipeWire plugin planned |
+| CI / releases | GitHub Actions (fmt, clippy `-D warnings`, tests, cross-builds); tag-triggered immutable-safe releases |
+
+## Platform targets
+
+| Platform | aptX Adaptive | aptX Lossless | Mechanism |
+|---|---|---|---|
+| **Linux** | 🎯 our encoder (bit-exact) | 🎯 same track | PipeWire/spa codec plugin; stock BlueZ |
+| **Android — Snapdragon** | 🎯 module APK builds; hook sites pending device sessions | 🎯 same encoder track | LSPosed module hooking the BT stack codec table + our encoder |
+| **Android — Exynos / MTK** | 🎯 per-OEM hook tables (no vendor encoder on device — ours is the encoder) | 🎯 same track | same |
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| [`crates/aptx-r3/`](crates/aptx-r3) | the encoder: bit writer, Exp-Golomb/Rice, R3 quantizer, entropy search, GRice composer, framing (no vendor tables committed) |
+| [`crates/aptx-enc-ffi/`](crates/aptx-enc-ffi) | C-ABI boundary (`aptxforge_*`); the only crate with `unsafe` |
+| [`crates/aptx-bench/`](crates/aptx-bench) | benchmark harness (dev tool) |
+| [`android/`](android/README.md) | single LSPosed module APK: build recipe, per-OEM hook-target research plan, on-device field maps |
+| [`linux/`](linux/README.md) | native verification + PipeWire plugin plan |
+| [`tools/`](tools/qemu-oracle/README.md) | the QEMU vendor-oracle + probe validators (evidence harness; findings ledger inside) |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | full design + the instruction-level decode chain of the v3 encoder |
+
+## Build & test
+
+```sh
+cargo test --release --workspace        # 122 tests, host
+./linux/verify-native.sh                # fmt + clippy(-D warnings) + tests (Linux/containers)
+./android/scripts/build-encoder.sh      # aarch64 Android .so (NDK)
+ANDROID_ABI=x86_64 ./android/scripts/build-encoder.sh
+cd android && ./gradlew :app:assembleDebug   # module APK
+```
+
+## Vendor material policy
+
+The encoder consumes numeric tables (filterbank coefficients, quantiser logs,
+bit-allocation tables) that exist only inside Qualcomm's proprietary
+libraries. Rules: tables are **caller-injected at runtime or extracted from a
+user-supplied copy** of their own device library under SHA-256 gates; nothing
+proprietary is committed to this repository; vendor libraries are used solely
+as reverse-engineering evidence.
+
+## License
+
+**MIT** for this repository's code (see `LICENSE`). Third-party components:
+
+- **libxposed/api** — Apache-2.0; build-time `compileOnly` dependency for the
+  module APK (supplied by the Xposed framework at runtime, not bundled).
+- **Magisk / KernelSU / LSPosed** — GPL-3.0 (or Apache-2.0 for KernelSU);
+  device-side prerequisites owned and installed by the user. They are not
+  distributed here and no code from them is copied into this repository.
+
+No source code from external projects is copied into this repository; external
+projects are referenced only as mechanism or format documentation.

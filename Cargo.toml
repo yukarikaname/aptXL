@@ -1,0 +1,11 @@
+[workspace]
+members = ["crates/aptx-r3", "crates/aptx-enc-ffi", "crates/aptx-bench"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

@@ -1,0 +1,25 @@
+[package]
+name = "aptx-enc-ffi"
+description = "C-ABI boundary for the aptXL encoder backend (probe/capabilities surface)"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# The boundary crate: `aptx-r3` stays `#![no_std]` +
+# `#![forbid(unsafe_code)]`; THIS crate is where `unsafe` is allowed,
+# confined to the exported extern "C" functions. no_std + a minimal
+# abort panic handler keeps the Android .so small (no allocator, no
+# formatting); the test harness needs no std either (pure functions).
+[lib]
+name = "aptx_enc_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+# The encoder core is a DEV dependency while the surface is probe-only
+# (tests link it to prove the wiring); it moves to [dependencies] the
+# moment a real entry point calls into `aptx_r3`.
+[dev-dependencies]
+aptx-r3 = { path = "../aptx-r3", version = "0.1.0" }

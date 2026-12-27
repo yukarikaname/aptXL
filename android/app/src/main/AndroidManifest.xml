@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      Xposed module descriptor lives in resources, not in the manifest (modern API):
+        META-INF/xposed/java_init.list   entry class(es)
+        META-INF/xposed/module.prop      minApiVersion / targetApiVersion / staticScope
+        META-INF/xposed/scope.list       package the module is allowed to hook
+      The module has no launcher activity on purpose: it is configured in
+      LSPosed Manager, not in its own UI.
+    -->
+    <application
+        android:allowBackup="false"
+        android:description="@string/module_description"
+        android:label="@string/app_name"
+        android:supportsRtl="true" />
+
+</manifest>
