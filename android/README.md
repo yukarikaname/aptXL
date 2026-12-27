@@ -178,9 +178,31 @@ classes.dex via `dexdump`, no native offset needed):**
 -> `true`, and `Vendor.getA2apOffloadCapability` -> append `aptxadaptiver2`
 when missing. These names are AOSP Fluoride family, not QTI native offsets.
 
+**On-device validation (alioth, 2026-12-27, temporary root):** after
+installing the debug APK (`adb install -r`), enabling the LSPosed module
+and `com.android.bluetooth` scope, and restarting only the Bluetooth
+process (`am force-stop` + `cmd bluetooth_manager enable`), LSPosed
+reported `systemServerRequested=true` / `installedModules=1` /
+`enabledModuleStates=1`. Logcat from the Bluetooth process:
+
+```
+aptXL: loaded: process=com.android.bluetooth
+aptXL: hooked ...AdapterService.isSplitA2DPSourceAPTXADAPTIVE() -> true
+aptXL: hooked ...AdapterProperties.isSplitA2DPSourceAPTXADAPTIVE() -> true
+aptXL: hooked ...Vendor.getA2apOffloadCapability() -> +aptxadaptiver2
+aptXL: Java hooks installed: 3/3
+a2dp_codec: createCodec: codec aptX-adaptive
+a2dp_vendor_aptx_adaptive: init: APTX-Adaptive enabled in HW mode
+a2dp_codec: init: updated aptX-adaptive codec priority to 9001
+```
+
+(Note: the soft reboot was required once because built-in Zygisk had
+injected system_server before `lspd` started; `ksud soft-reboot` keeps
+the temporary root alive.)
+
 Next RE steps: (1) convert the native QTI gate regions into pattern
-signatures as a fallback adapter; (2) validate the two Java hooks on-device
-(temp root, no reboot).
+signatures as a fallback adapter and wire the JNI encoder bridge; (2)
+verify actual A2DP connection negotiation with an Adaptive-capable sink.
 
 ## Testing safety
 
