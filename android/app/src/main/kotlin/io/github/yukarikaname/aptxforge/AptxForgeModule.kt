@@ -6,7 +6,7 @@ import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 
 /**
- * aptX Forge — LSPosed module entry point.
+ * aptXL — LSPosed module entry point.
  *
  * The framework instantiates this class once per module generation in every
  * process in scope (`META-INF/xposed/scope.list`: `com.android.bluetooth`).

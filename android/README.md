@@ -356,7 +356,7 @@ Setup (machine-independent — point the environment at your own SDK):
   resource shrinking) → 36 KB unsigned APK.
 - APK carries `META-INF/xposed/{java_init.list,module.prop,scope.list}`,
   `lib/arm64-v8a/libaptxforge.so`, and **no** libxposed classes
-  (`compileOnly`); `aapt2 dump badging`: label `aptX Forge`, targetSdk 36,
+  (`compileOnly`); `aapt2 dump badging`: label `aptXL`, targetSdk 36,
   native-code `arm64-v8a`.
 - R8 renames the entry and `-adaptresourcefilecontents` rewrites
   `java_init.list` to match (observed: entry obfuscated to `a` and the list
