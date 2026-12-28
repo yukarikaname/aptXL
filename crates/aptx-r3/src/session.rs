@@ -158,11 +158,79 @@ impl Default for LosslessSession {
 mod tests {
     use super::*;
     use crate::bitbuf::{BitBuffer, SrcDesc};
-    use crate::composer::{GriceC10DriveInputs, grice_c10_drive};
+    use crate::composer::{GriceC10DriveInputs, GriceC10DriveReport, grice_c10_drive};
     use crate::framing::{framer_wr2pkt, ola_header};
     use crate::gricewrite::{GriceWriteInputs, RiceWrite};
     use crate::predictorinfo::{PredInfoInputs, PredInfoOp};
     use crate::process::REC_WORDS;
+
+    /// The shared current-image fixture builder: the steady-state drive
+    /// inputs from the round-18 re-capture (code matrix [0x10, 0×7],
+    /// gates [0x10, 0], strats [6], the zero record, the zero sym
+    /// window, table [0x10]) with the per-drive fields (`cnt_21b4`,
+    /// `w22dc`) and the handle/buffer as parameters.
+    fn run_current_image_drive(
+        cnt_21b4: i32,
+        w22dc: i32,
+        handle_a: &mut BitBuffer,
+        buf_a: &mut [u8],
+    ) -> GriceC10DriveReport {
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let mut k_bytes = [0u8; 4];
+        let mut gw_k = [0u8; 4];
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        let src = [0x10i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let gates = [0x10i32, 0];
+        let strats = [6u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        let rec0 = [0i32; REC_WORDS];
+        let empty: &[i32] = &[];
+        let recs: [&[i32]; 2] = [&rec0[..], empty];
+        let chunk_table = [(0i32, 1i32); 49];
+        let mut inp = GriceC10DriveInputs {
+            ft: 0x10,
+            field: 0x10,
+            count: 8,
+            stride: 1,
+            src: &src,
+            folded: &mut folded,
+            sums: &mut sums,
+            k_bytes: &mut k_bytes,
+            handle_a,
+            buf_a,
+            chunk_table: &chunk_table,
+            pred: PredInfoInputs {
+                n_bands: 1,
+                cnt_21b4,
+                m22d4: 0,
+                m22d8: 0,
+                w22dc,
+                gates: &gates,
+                strats: &strats,
+                w2324: &[],
+                recs: &recs,
+            },
+            pred_ops: &mut pred_ops,
+            gw: GriceWriteInputs {
+                comp0: 1,
+                nsym: 1,
+                count: 8,
+                code: &src,
+                symbol_bytes: &sym,
+                table: &table,
+                len_width: 0,
+                k_bytes: &[],
+            },
+            gw_ops: &mut gw_ops,
+            gw_k: &mut gw_k,
+            acc: 0,
+            sample_cnt: 0,
+        };
+        grice_c10_drive(&mut inp).expect("current-image drive ok")
+    }
 
     /// The caseG3 fixture base (round 16w: the vendor validator's
     /// BUFA = 0x1F000, so the PointerUpdate delta matches
@@ -498,6 +566,96 @@ mod tests {
         assert_eq!(handle_a.acc, 0x40, "exit acc (capture)");
         assert_eq!(handle_a.bitpos, 4, "exit bitpos (capture)");
         assert_eq!(handle_a.write, DATA_BASE + 6, "exit write (capture)");
+    }
+
+    /// Round 18 — the f0 drive#1 fixture (`.scratch/drive_entry2.log`
+    /// hit#1): the first frame's drive. The seed is the f0 Begain carry
+    /// {acc=0x10, bp=4}; the frame-0 init left w22dc=0xff, which arms
+    /// the pred value-1 writes — 44 bits (the steady frames' 43 + the
+    /// extra bit), 6 drains; the exit handle + payload are the
+    /// Wr2Pkt#1-entry capture (f0's single move).
+    #[test]
+    fn session_current_image_f0d1() {
+        const DATA_BASE: i32 = 0x473C0;
+        let mut buf_a = [0u8; 64];
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        handle_a.acc = 0x10;
+        handle_a.bitpos = 4;
+        let rep = run_current_image_drive(9, 0xff, &mut handle_a, &mut buf_a);
+        assert_eq!(rep.u1.wrapping_sub(rep.u4), 44, "drive bits (capture)");
+        let want_payload = [0x10u8, 0x85, 0x00, 0x92, 0x49, 0x24];
+        assert_eq!(&buf_a[..6], &want_payload[..], "payload bytes (capture)");
+        assert_eq!(handle_a.acc, 0x00, "exit acc (capture)");
+        assert_eq!(handle_a.bitpos, 8, "exit bitpos (capture)");
+        assert_eq!(handle_a.write, DATA_BASE + 6, "exit write (capture)");
+    }
+
+    /// Round 18 — the f1 drive#1 fixture (hit#2): the transient frame's
+    /// first drive — the f1 Begain carry {acc=0x10, bp=4}, cnt_21b4=9,
+    /// w22dc=0 (the init flag consumed by f0 → no tail write). 43 bits,
+    /// 5 drains; the exit handle {acc=0x48, bp=1, write=+5} is the
+    /// Wr2Pkt#2-entry capture — and the exit acc 0x48 is the byte the
+    /// park later commits at data[0] (the f1 drive#2 seed).
+    #[test]
+    fn session_current_image_f1d1() {
+        const DATA_BASE: i32 = 0x473C0;
+        let mut buf_a = [0u8; 64];
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        handle_a.acc = 0x10;
+        handle_a.bitpos = 4;
+        let rep = run_current_image_drive(9, 0, &mut handle_a, &mut buf_a);
+        assert_eq!(rep.u1.wrapping_sub(rep.u4), 43, "drive bits (capture)");
+        // 5 drains (write +0→+5): the drive's payload is data[0..5].
+        // The capture's data[5] = 0x24 is f0's STALE leftover (f0's
+        // drive#1 drained 6 bytes, its 6th = 0x24) — the Wr2Pkt#2 move
+        // consumes only comp[0..5], so the stale byte never reaches
+        // ENC_OUT (f1's OUT0 = 0x82108100 → enc[2..4] = 10 82 ✓).
+        let want_payload = [0x10u8, 0x82, 0x01, 0x24, 0x92];
+        assert_eq!(&buf_a[..5], &want_payload[..], "payload bytes (capture)");
+        assert_eq!(handle_a.acc, 0x48, "exit acc (capture)");
+        assert_eq!(handle_a.bitpos, 1, "exit bitpos (capture)");
+        assert_eq!(handle_a.write, DATA_BASE + 5, "exit write (capture)");
+    }
+
+    /// Round 18 — the f1 drive#2 fixture (hit#3): the post-park seed
+    /// {acc=0, bp=1, write=+1} (the parked 0x48 sits at buf[0],
+    /// untouched), cnt_21b4=8. 43 bits, 6 drains at buf[1..7]; the exit
+    /// handle {acc=0, bp=6, write=+7} is the Wr2Pkt#3-entry capture.
+    #[test]
+    fn session_current_image_f1d2() {
+        const DATA_BASE: i32 = 0x473C0;
+        let mut buf_a = [0u8; 64];
+        let mut buf_pre = [0u8; 64];
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 1,
+            x: 0xA38,
+        });
+        handle_a.acc = 0x00;
+        handle_a.bitpos = 1;
+        // The parked byte at buf[0] (the f1d1 exit acc, committed by
+        // the WrOLAHdr write) — the drive must not touch it.
+        buf_pre[0] = 0x48;
+        buf_a[..1].copy_from_slice(&buf_pre[..1]);
+        let rep = run_current_image_drive(8, 0, &mut handle_a, &mut buf_a);
+        assert_eq!(rep.u1.wrapping_sub(rep.u4), 43, "drive bits (capture)");
+        let want_payload = [0x00u8, 0x10, 0x40, 0x24, 0x92, 0x49];
+        assert_eq!(&buf_a[1..7], &want_payload[..], "payload bytes (capture)");
+        assert_eq!(buf_a[0], 0x48, "the parked byte untouched");
+        assert_eq!(handle_a.acc, 0x00, "exit acc (capture)");
+        assert_eq!(handle_a.bitpos, 6, "exit bitpos (capture)");
+        assert_eq!(handle_a.write, DATA_BASE + 7, "exit write (capture)");
     }
 
     /// Round 18 — the FULL-FRAME integration: a steady-state (f2/f3)

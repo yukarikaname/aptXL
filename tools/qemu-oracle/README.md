@@ -4239,11 +4239,27 @@ delta word (buf[8..12]) is the one documented real-run discrepancy
 (zeros in the real runs on both images vs the mirror's
 `write − buf[0..4]`; it never enters the move window).
 
+The transient-frame fixtures are verified too
+(`session_current_image_f0d1` / `..._f1d1` / `..._f1d2`): f0's drive
+carries the frame-0 init's w22dc=0xff → the pred value-1 writes →
+**44 bits** (the steady frames' 43 + 1), exit {acc=0, bp=8, write=+6};
+f1 drive#1 (carry {0x10,4}, w22dc=0 — the init flag consumed by f0)
+exits {acc=0x48, bp=1, write=+5} — the 0x48 is the byte the park later
+commits at data[0] (the f1 drive#2 seed); f1 drive#2 (post-park seed
+{acc=0, bp=1, write=+1}, cnt_21b4=8) drains 6 bytes at buf[1..7]
+exiting {acc=0, bp=6, write=+7}. One capture subtlety the f1d1 fixture
+pinned: the drive's payload is the DRAINED window (5 bytes) — the
+capture's data[5]=0x24 is f0's stale leftover (f0 drained 6), and the
+Wr2Pkt#2 move consumes only comp[0..5], so the stale byte never
+reaches ENC_OUT. Every drive on the current image (f0d1, f1d1, f1d2,
+f2d1, f2d2) is now fixture-exact; f3's drives produce the f2 payloads
+byte-identically (steady state; cnt_21b4 5/4 vs 7/6 is record-count
+insensitive with the zero record).
+
 Remaining for the full session: the Begain carry-chain source (the
-framer in-flight state per frame — {0x10,4} f0/f1, {0x4,2} f2/f3),
+framer in-flight state per frame — {0x10,4} f0/f1, {0x4,2} f2/f3) and
 the wo-sync invariant (desc wo = write−base at every Wr2Pkt entry —
-the drain-sync or the flush that establishes it is not yet pinned),
-and the f0/f1 transient-frame fixtures.
+the drain-sync or the flush that establishes it is not yet pinned).
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 

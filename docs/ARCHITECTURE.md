@@ -1369,6 +1369,18 @@ byte-exact. The PointerUpdate delta word (buf[8..12]) is the one
 documented real-run discrepancy (zeros in the real runs vs the
 mirror's `write − buf[0..4]`; it never enters the move window).
 
+The transient frames are fixture-exact too
+(`session_current_image_f0d1` / `..._f1d1` / `..._f1d2`): f0's drive
+carries the frame-0 init's w22dc=0xff → the pred value-1 writes →
+44 bits (the steady frames' 43 + 1); f1 drive#1 exits {acc=0x48,
+bp=1, write=+5} — the 0x48 is the byte the park commits at data[0]
+(the f1 drive#2 seed); f1 drive#2 (post-park seed {acc=0, bp=1,
+write=+1}) drains 6 bytes at buf[1..7]. The f1d1 fixture pinned a
+capture subtlety: the payload is the DRAINED window — the capture's
+data[5]=0x24 is f0's stale leftover and never enters the move
+(comp[0..5]). f3's drives reproduce the f2 payloads byte-identically
+(steady state).
+
 The run also refreshes the reference stream: the 294-flip
 hardware-accurate image (0x9AD0 unflipped) produces
 `OUT: 04008100 24498020 10040092 80922409` — the stale
