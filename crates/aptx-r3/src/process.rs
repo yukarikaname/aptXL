@@ -45,8 +45,11 @@
 //!   decoded → [`ProcessError::AdaptivePathUnsupported`].
 //! * The tail's `[0x12b5] != 0` branch reaches the AxPrint2Report
 //!   debug path (c630-c66c) → [`ProcessError::PrintPathUnsupported`].
-//! * The quantize handler internals are only partially wired: the
-//!   `axBlock_TRUK*` mirrors exist but the orchestration still records
+//! * The quantize handler internals are partially wired: the strategy
+//!   6/7/8 handlers (`axBlock_TRUK`, `axBlock_TRUK_Fix`,
+//!   `axBlock_TRUK_LPC`) run directly when the caller supplies the
+//!   real composer/work-buffer memories ([`QuantRefs::c_mem`] /
+//!   [`QuantRefs::wb_mem`]); without those the orchestration records
 //!   the calls ([`QuantOp`]) and applies only the RQS-level writes
 //!   pinned by the disassembly/QEMU witnesses (the entry zeros, the
 //!   strategy 3/4/5/8/9 `ws[0x2034] = 1<<band`, the jump-packet
@@ -69,6 +72,9 @@
 //!   probe uses comp[0xc] = 0x40 → the range lands at C+0xc0..C+0x150).
 
 use crate::composer::{DriveError, GriceC10DriveInputs, GriceC10DriveReport, grice_c10_drive};
+use crate::truk::{TrukArgs, ax_block_truk};
+use crate::trukfix::{TrukFixArgs, ax_block_truk_fix};
+use crate::truklpc::{TrukLpcArgs, ax_block_truk_lpc};
 
 // ---- quantize path (rounds 13-14) ------------------------------------
 //
@@ -115,10 +121,14 @@ use crate::composer::{DriveError, GriceC10DriveInputs, GriceC10DriveReport, gric
 //       axBlock_TRUK_LPC, ws[+4] = 1, jump packet stores
 //       ws[0x2034] = 1<<band
 //     9 → 0x9d70 LPC chain B: ws[0x2034] = 1<<band → axBlock_TRUK_LPC
-//   The handler internals are not fully wired into this orchestration —
-//   the mirror records the call (QuantOp) and applies the RQS-level
-//   writes listed above; the handler-specific ORs into ws[0x2038] and
-//   the record/export outputs arrive with the handler integration.
+//   Strategies 6/7/8 call the mirrored `axBlock_TRUK*` handlers when
+//   `QuantRefs::c_mem` (the full composer C memory) and
+//   `QuantRefs::wb_mem` (the shared work buffer, `C[0x2a20]`) are
+//   supplied; the RQS-level writes listed above still bracket the
+//   call in the vendor's order (entry resets before, record copy
+//   before strategy 8's handler, jump-packet stores after). Without
+//   the memories the mirror only records the call (QuantOp) and
+//   applies the RQS-level writes (synthetic fixtures).
 //
 //   Process dispatch route (huff_gate == 0): C08Run call#1 (callr
 //   [C+0x2a08], modelled as C08Run) → tail c540-c6a8 (mask = 0x1c0
@@ -159,11 +169,11 @@ pub enum WsSlot {
     B,
 }
 
-/// A recorded handler invocation. The orchestration still records the
-/// handler call rather than driving the full handler bodies (the
-/// `axBlock_TRUK*` mirrors exist; R3_FIX / R3_LPC / the LPC chain are
-/// pending); the RQS-level writes pinned by disassembly and QEMU are
-/// applied directly in [`run_quant_strategy`].
+/// A recorded handler invocation. The strategy 6/7/8 handlers run
+/// when [`QuantRefs::c_mem`]/[`QuantRefs::wb_mem`] provide the real
+/// memories; otherwise only the RQS-level writes pinned by disassembly
+/// and QEMU are applied in [`run_quant_strategy`]. R3_FIX / R3_LPC /
+/// the LPC chain are still ledger-only pending their mirrors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantOp {
     /// Strategy 1 (0x9c74): axBlock_R3_FIX variant 1.
@@ -267,6 +277,15 @@ pub struct QuantRefs<'a> {
     pub op_count: usize,
     /// The staging bases.
     pub addrs: QuantAddrs,
+    /// Full composer memory (`C`) for the mirrored strategy 6/7/8
+    /// handlers. The caller keeps it in sync with the abstracted
+    /// fields above (`C[0x29cc]` = N, `C[0x22f4]` = FT[0], etc.).
+    /// `None` keeps the synthetic ledger-only behaviour.
+    pub c_mem: Option<&'a [u8]>,
+    /// Shared work buffer (`C[0x2a20]`, `wb`) for
+    /// `axBlock_TRUK_Fix` / `axBlock_TRUK_LPC` (≥ `0x4f88 + 4·N`
+    /// bytes). `None` keeps the synthetic ledger-only behaviour.
+    pub wb_mem: Option<&'a mut [u8]>,
 }
 
 fn w_get(ws: &[u8], off: usize) -> i32 {
@@ -631,6 +650,19 @@ struct RqsData<'a> {
     records: &'a [i32],
 }
 
+/// The optional real memories the strategy 6/7/8 handlers read/write.
+/// Both `None` keeps the synthetic ledger-only behaviour.
+struct QuantMem<'a> {
+    c: Option<&'a [u8]>,
+    wb: Option<&'a mut [u8]>,
+}
+
+/// The op ledger the dispatch appends to.
+struct OpLedger<'a> {
+    ops: &'a mut [QuantOp],
+    op_count: &'a mut usize,
+}
+
 /// Mirror of `AxCompressor_RunQuantStrategy` (0x9a80): the entry
 /// (template memcpy, hardware-stale entry stores, ws resets, strategy
 /// byte) + the dispatch (table base 0xf1f0, indexed by strategy−1).
@@ -644,10 +676,15 @@ fn run_quant_strategy(
     band: i32,
     slot: WsSlot,
     data: RqsData<'_>,
-    ops: &mut [QuantOp],
-    op_count: &mut usize,
+    mem: QuantMem<'_>,
+    ledger: OpLedger<'_>,
 ) -> Result<(), ProcessError> {
     let RqsData { tmpl, records } = data;
+    let QuantMem {
+        c: c_mem,
+        wb: wb_mem,
+    } = mem;
+    let OpLedger { ops, op_count } = ledger;
     // 9aac: memcpy(ws+0x2030, C+0x22d0, 0x698) — the template.
     ws[WS_TMPL_OFF..WS_TMPL_OFF + WS_TMPL_LEN].copy_from_slice(&tmpl[..WS_TMPL_LEN]);
     // 9ad0-9adc: the packet computes r2 = add(r21,#-1) and stores plain
@@ -687,12 +724,21 @@ fn run_quant_strategy(
             // ws[+4] = 1 (QEMU-verified: all packet instructions
             // execute, including the jump-packet slot).
             w_set(ws, WS_FLAG4, 1);
+            if let Some(c) = c_mem {
+                ax_block_truk(TrukArgs { c, ws, band })
+                    .map_err(|_| ProcessError::RegionTooSmall)?;
+            }
             QuantOp::Truk { ws: slot, band }
         }
         7 => {
             // 9d1c axBlock_TRUK_Fix; the jump packet 9d38-9d3c stores
             // ws[+4] = 1.
             w_set(ws, WS_FLAG4, 1);
+            if let Some(c) = c_mem {
+                let wb = wb_mem.ok_or(ProcessError::QuantizeUnsupported)?;
+                ax_block_truk_fix(TrukFixArgs { c, ws, wb, band })
+                    .map_err(|_| ProcessError::RegionTooSmall)?;
+            }
             QuantOp::TrukFix { ws: slot, band }
         }
         8 => {
@@ -700,6 +746,11 @@ fn run_quant_strategy(
             // ws[+4] = 1 and the jump packet 9d68-9d6c stores
             // ws[0x2034] = 1<<band (r2 from 9d60).
             copy_record_to_ws(ws, records, band)?;
+            if let Some(c) = c_mem {
+                let wb = wb_mem.ok_or(ProcessError::QuantizeUnsupported)?;
+                ax_block_truk_lpc(TrukLpcArgs { c, ws, wb, band })
+                    .map_err(|_| ProcessError::RegionTooSmall)?;
+            }
             w_set(ws, WS_FLAG4, 1);
             w_set(ws, WS_STRAT, bit);
             QuantOp::TrukLpc { ws: slot, band }
@@ -759,8 +810,12 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
         ops,
         op_count,
         addrs,
+        c_mem,
+        wb_mem,
     } = qr;
     let addrs = *addrs;
+    let c_mem: &Option<&[u8]> = c_mem;
+    let wb_mem: &mut Option<&mut [u8]> = wb_mem;
     let ws_a: &mut [u8] = ws_a;
     let ws_b: &mut [u8] = ws_b;
     let tmpl: &[u8] = tmpl;
@@ -833,7 +888,18 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
         // a240: RQS(first, stage[2]).
         let slot = resolve_slot(wb_stage[2], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
         let ws = pick(slot, ws_a, ws_b);
-        run_quant_strategy(first, ws, b, slot, RqsData { tmpl, records }, ops, op_count)?;
+        run_quant_strategy(
+            first,
+            ws,
+            b,
+            slot,
+            RqsData { tmpl, records },
+            QuantMem {
+                c: c_mem.as_deref(),
+                wb: wb_mem.as_deref_mut(),
+            },
+            OpLedger { ops, op_count },
+        )?;
 
         // a248-a250: after the first call, r24 = (match+1) & 0xff —
         // the second loop starts at match+1 (the round-15 sweep: the
@@ -846,7 +912,18 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
                 let slot_b =
                     resolve_slot(wb_stage[3], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
                 let wsb = pick(slot_b, ws_a, ws_b);
-                run_quant_strategy(s, wsb, b, slot_b, RqsData { tmpl, records }, ops, op_count)?;
+                run_quant_strategy(
+                    s,
+                    wsb,
+                    b,
+                    slot_b,
+                    RqsData { tmpl, records },
+                    QuantMem {
+                        c: c_mem.as_deref(),
+                        wb: wb_mem.as_deref_mut(),
+                    },
+                    OpLedger { ops, op_count },
+                )?;
                 // a278-a28c: the cost compare — stage[2][0x14] >gts
                 // stage[3][0x14] && stage[3][0x24] == 0 → commit.
                 let slot_a2 =
@@ -1212,7 +1289,19 @@ impl QuantBufs {
                 workbuf: 0x21000,
                 field: 0x1a2f4,
             },
+            c_mem: None,
+            wb_mem: None,
         }
+    }
+
+    /// Borrow the quantize buffers with the real composer (`C`) and
+    /// shared work-buffer (`wb`) memories attached, so the strategy
+    /// 6/7/8 handlers run against the vendor layouts.
+    pub fn refs_with_mem<'a>(&'a mut self, c_mem: &'a [u8], wb_mem: &'a mut [u8]) -> QuantRefs<'a> {
+        let mut r = self.refs();
+        r.c_mem = Some(c_mem);
+        r.wb_mem = Some(wb_mem);
+        r
     }
 }
 
@@ -1933,6 +2022,285 @@ mod tests {
         }
         // The commit never ran (costs 0/0): the toggle stays 0.
         assert_eq!(qb.wb_toggle, 0);
+        assert_eq!(qb.d21c8, 0);
+    }
+
+    /// Real composer-layout integration (round 17): the captured
+    /// frame-0 state (`.scratch/trukcapture/c.bin` / `ws_out.bin` /
+    /// `wb_out.bin`) drives the dispatch route with the mask 0x1c0
+    /// cascade, now with the strategy 6/7/8 handlers actually running
+    /// against the real `C` and `wb` memories.
+    ///
+    /// Layout: comp[0]=1, comp[4]=1, comp[8]=comp[0xc]=0x14, the
+    /// descriptor copy at C+0x10..0x60 is zero, the sample row at
+    /// C+0x60 holds the frame-0 `PCM<<6` ramp words, FT[0]=0x10,
+    /// N=8, mask updated to 0x1c0 (strategies 6,7,8), `[C+0x21bc]=0`,
+    /// `[C+0x22d8]=0`. The vendor `wsB` after strategy 8 is
+    /// ws[0x14]=ws[0x18]=ws[0x2684]=0x12, block cost 0x12, and the
+    /// reconstructed row in `wb+0x4f88` equals the captured values.
+    #[test]
+    fn real_layout_mask_1c0_handlers() {
+        fn put32(buf: &mut [u8], off: usize, v: i32) {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        fn get32(buf: &[u8], off: usize) -> i32 {
+            i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+        }
+
+        let samples: [i32; 8] = [
+            0x1840_0000,
+            0x7940_6100,
+            -0x25bf_3e00, // 0xda40c200
+            0x3b41_2300,
+            -0x63be_7c00, // 0x9c418400
+            -0x02be_1b00, // 0xfd41e500
+            0x5e42_4600,
+            -0x40bd_5900, // 0xbf42a700
+        ];
+        let recon: [i32; 8] = [
+            0x1840_0000u32 as i32,
+            0x7940_4000u32 as i32,
+            0xda40_c000u32 as i32,
+            0x3b41_0000u32 as i32,
+            0x9c41_8000u32 as i32,
+            0xfd41_c000u32 as i32,
+            0x5e42_4000u32 as i32,
+            0xbf42_8000u32 as i32,
+        ];
+
+        // The composer C: enough for all handler fields and the sample
+        // row at C+0x60.
+        let mut c_mem = [0u8; 0x2A24];
+        put32(&mut c_mem, 0x0, 1); // comp0
+        put32(&mut c_mem, 0x4, 1); // comp4 = bands
+        put32(&mut c_mem, 0x8, 0x14); // comp8
+        put32(&mut c_mem, 0xC, 0x14); // comp0xc
+        for (i, v) in samples.iter().enumerate() {
+            put32(&mut c_mem, 0x60 + 4 * i, *v);
+        }
+        put32(&mut c_mem, 0x21B0, 8); // L
+        put32(&mut c_mem, 0x21B4, 4);
+        put32(&mut c_mem, 0x21D0, 0xA);
+        put32(&mut c_mem, 0x21E0, 0x1C0); // mask in
+        put32(&mut c_mem, 0x21E4, 1);
+        put32(&mut c_mem, 0x22DC, 0xFF);
+        put32(&mut c_mem, 0x22F4, 0x10); // FT[0]
+        put32(&mut c_mem, 0x29CC, 8); // N
+        put32(&mut c_mem, 0x29F8, 0x8);
+        put32(&mut c_mem, 0x231C, 3); // BandW pre-quantize
+
+        // The shared work buffer `wb` (C[0x2a20]).
+        let mut wb_mem = [0u8; 0x5200];
+
+        // Abstracted process state mirroring C.
+        let mut b = fresh_bufs();
+        b.reset_words = [0; 8];
+        b.reset_words[0] = 0x10;
+        b.reset_bytes = [0; 4];
+        // The frame-0 band record at C+0x1b10: 20 zero descriptor
+        // words followed by the seven init triples.
+        b.records = [0; 2 * REC_WORDS];
+        for k in 0..7 {
+            b.records[REC_50 + 3 * k] = 0xf4;
+            b.records[REC_50 + 3 * k + 1] = 8;
+            b.records[REC_50 + 3 * k + 2] = -1;
+        }
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: BASE_A,
+            read_off: 0,
+            write_off: 0,
+            x: 0,
+        });
+        let src = [0i32; 16];
+        let chunk_table = b.chunk_table;
+        let empty: &[i32] = &[];
+        let empty_recs: [&[i32]; 2] = [empty, empty];
+        let mut qb = QuantBufs::fresh();
+        // The real capture is zero except for a handful of fields;
+        // `fresh()` preloads 0x5a to catch unwritten windows in the
+        // synthetic fixtures, so clear both ws slots here.
+        qb.ws_a = [0; WS_LEN];
+        qb.ws_b = [0; WS_LEN];
+        // The ws_in snapshot (TRUK_LPC entry state): the recon row,
+        // the code row, the template byte 0xff at 0x203c, 0x10 at
+        // 0x2054, the strategy byte 8 at 0x207c, and the recon copy at
+        // 0x27e8.
+        for (i, v) in recon.iter().enumerate() {
+            put32(&mut qb.ws_b, 0x30 + 4 * i, *v);
+            put32(&mut qb.ws_b, 0x27E8 + 4 * i, *v);
+        }
+        let codes_in: [i32; 6] = [0x6100, 0x1_2301, 1, -1, 1, -1];
+        for (i, v) in codes_in.iter().enumerate() {
+            put32(&mut qb.ws_b, 0x1030 + 4 * i, *v);
+        }
+        put32(&mut qb.ws_b, 0x203C, 0xFF);
+        put32(&mut qb.ws_b, 0x2054, 0x10);
+        put32(&mut qb.ws_b, 0x207C, 8);
+        // The template window C+0x22d0..0x2968: byte 0xc = 0xff
+        // (C+0x22dc), word 0x24 = 0x10 (C+0x22f4 = FT[0]).
+        qb.tmpl[0..WS_TMPL_LEN].copy_from_slice(&c_mem[0x22D0..0x22D0 + WS_TMPL_LEN]);
+        // Start from mask 0x10 → call#1 strategy 4, tail raises the
+        // mask to 0x1c0 → call#2 strategies 6/7/8.
+        qb.mask = 0x10;
+        qb.d21b8 = 0;
+        qb.d21bc = 0;
+        qb.d21c0 = 0;
+        qb.d21c4 = 0;
+        qb.d21c8 = 0;
+        qb.d21d8 = 0;
+        qb.d21e4 = 1;
+        qb.d21b4 = 0;
+
+        let mut inp = ProcessInputs {
+            pend: 8,
+            consumed: 0,
+            mask: -8,
+            d29dc: 0,
+            d29e0: 0,
+            ft: 0x10,
+            huff_gate: 0,
+            d21cc: 0,
+            d21dc: 0,
+            d21d0: 0,
+            d21b0: 0,
+            d22d8: 0,
+            d22d4: 0,
+            d22dc: 0xff,
+            flag29fc: 0,
+            n_bands: 1,
+            comp0xc: 0x14,
+            comp0: 1,
+            reset_words: &mut b.reset_words,
+            reset_bytes: &mut b.reset_bytes,
+            quant: Some(qb.refs_with_mem(&c_mem, &mut wb_mem)),
+            records: &mut b.records,
+            cwbuf: &mut b.cwbuf,
+            skip_clear: &mut b.skip_clear,
+            w2324: &mut b.w2324,
+            drive: GriceC10DriveInputs {
+                ft: 0x10,
+                field: 0,
+                count: 8,
+                stride: 1,
+                src: &src,
+                folded: &mut b.folded,
+                sums: &mut b.sums,
+                k_bytes: &mut b.k_bytes,
+                handle_a: &mut handle_a,
+                buf_a: &mut b.buf_a,
+                chunk_table: &chunk_table,
+                pred: PredInfoInputs {
+                    n_bands: 0,
+                    cnt_21b4: 0,
+                    m22d4: 0,
+                    m22d8: 0,
+                    w22dc: 0,
+                    gates: &b.gates,
+                    strats: &b.strats,
+                    w2324: &[],
+                    recs: &empty_recs,
+                },
+                pred_ops: &mut b.pred_ops,
+                gw: GriceWriteInputs {
+                    comp0: 1,
+                    nsym: 0,
+                    count: 8,
+                    code: &[],
+                    symbol_bytes: &b.sym,
+                    table: &b.table,
+                    len_width: 0,
+                    k_bytes: &[],
+                },
+                gw_ops: &mut b.gw_ops,
+                gw_k: &mut b.gw_k,
+                acc: 0,
+                sample_cnt: 0,
+            },
+        };
+        let rep = compressor_process(&mut inp).expect("real layout process ok");
+        assert_eq!(rep.n, 8);
+        assert_eq!(rep.consumed, 16);
+        assert_eq!(qb.mask, 0x1C0);
+        assert_eq!(rep.quant_ops, 6);
+        let want_ops: [QuantOp; 6] = [
+            QuantOp::LpcChainA {
+                ws: WsSlot::A,
+                band: 0,
+            },
+            QuantOp::LpcBack {
+                band: 0,
+                arg: 0x21040,
+            },
+            QuantOp::Truk {
+                ws: WsSlot::A,
+                band: 0,
+            },
+            QuantOp::TrukFix {
+                ws: WsSlot::B,
+                band: 0,
+            },
+            QuantOp::TrukLpc {
+                ws: WsSlot::B,
+                band: 0,
+            },
+            QuantOp::LpcBack {
+                band: 0,
+                arg: 0x21040,
+            },
+        ];
+        for i in 0..6 {
+            assert_eq!(qb.ops[i], want_ops[i], "op {i}");
+        }
+
+        // wsB (strategies 7 then 8) matches the vendor frame-0 capture.
+        assert_eq!(get32(&qb.ws_b, 0x14), 0x12, "wsB cost sum");
+        assert_eq!(get32(&qb.ws_b, 0x18), 0x12, "wsB cost OR");
+        assert_eq!(get32(&qb.ws_b, 0x20), 0, "wsB scale sum cleared");
+        assert_eq!(get32(&qb.ws_b, 0x2684), 0x12, "wsB max cost");
+        assert_eq!(get32(&qb.ws_b, 0x2688), 0x12, "wsB block 0 cost");
+        for k in 1..16 {
+            assert_eq!(get32(&qb.ws_b, 0x2688 + 4 * k), 0, "block {k}");
+        }
+        assert_eq!(get32(&qb.ws_b, 0x2038), 0, "mask bit not armed");
+        assert_eq!(get32(&qb.ws_b, 0x2784), 0, "gain gate did not run");
+        assert_eq!(get32(&qb.ws_b, 0x207C) & 0xff, 8);
+        assert_eq!(get32(&qb.ws_b, 0x2034), 1, "strategy 8 bit");
+        for (i, v) in recon.iter().enumerate() {
+            assert_eq!(get32(&qb.ws_b, 0x30 + 4 * i), *v, "wsB recon {i}");
+            assert_eq!(get32(&wb_mem, 0x4F88 + 4 * i), *v, "wb recon {i}");
+        }
+        // The descriptor copy (C+0x10..0x60 zeroed) landed in wb.
+        for k in 0..20 {
+            assert_eq!(get32(&wb_mem, 0x4F38 + 4 * k), 0, "wb copy {k}");
+        }
+
+        // wsA (strategy 6) ran the TRUK handler too: it holds the
+        // frame-0 raw-shift costs and codes, and wins/ties the compare
+        // (strict > means wsA stays the selected stage).
+        assert_eq!(get32(&qb.ws_a, 0x14), 0x12, "wsA cost sum");
+        assert_eq!(get32(&qb.ws_a, 0x2684), 0x12, "wsA max cost");
+        assert_eq!(qb.wb_toggle, 0, "tie did not commit");
+
+        // Epilogue: stage2 = wsA.
+        assert_eq!(qb.d2924, 0x12, "[C+0x2924] = ws_sel max cost");
+        for k in 0..16 {
+            assert_eq!(
+                get32(&qb.export, 4 * k),
+                get32(&qb.ws_a, 0x2688 + 4 * k),
+                "export {k}"
+            );
+        }
+        assert_eq!(qb.bandw[0], 6, "BandW = wsA strategy byte");
+        assert_eq!(
+            get32(&qb.rec_blocks, 0),
+            get32(&qb.ws_a, 0x26D4),
+            "rec block follows wsA"
+        );
+        assert_eq!(qb.ws_a[0], 0, "wsA[0] = wsA[0x10] (TRUK leaves 0)");
+        let rec = &b.records[..REC_WORDS];
+        assert_eq!(rec[REC_50], get32(&qb.ws_a, WS_REC));
+        assert_eq!(rec[REC_50 + 1], get32(&qb.ws_a, WS_REC + 4));
+        assert_eq!(rec[REC_50 + 2], get32(&qb.ws_a, WS_REC + 8));
         assert_eq!(qb.d21c8, 0);
     }
 
