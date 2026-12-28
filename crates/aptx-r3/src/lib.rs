@@ -155,6 +155,7 @@ mod replay;
 mod rice;
 mod truk;
 mod truklpc;
+mod trukfix;
 
 pub use bitbuf::{BitBuffer, SrcDesc};
 pub use bitreader::BitReader;
@@ -187,6 +188,10 @@ pub use replay::{ChainOut, ComposerOut, FramerModel, run_framing_chain};
 pub use truk::{TrukArgs, TrukError, TrukReport, ax_block_truk};
 pub use truklpc::{
     TrukLpcArgs, TrukLpcError, TrukLpcReport, ax_block_truk_lpc,
+};
+pub use trukfix::{
+    TrukFixArgs, TrukFixError, TrukFixReport, ax_block_truk_fix, find_best_predictor,
+    find_best_predictor_costs,
 };
 pub use rice::{
     RiceError, RiceWords, encode_words, read_signed_rice, signed_rice_len, signed_rice_split,
