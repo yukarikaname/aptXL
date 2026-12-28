@@ -86,11 +86,7 @@ fn wr32(buf: &mut [u8], off: usize, v: i32) -> Result<(), TrukError> {
 }
 
 fn hex_abs(v: i32) -> i32 {
-    if v == i32::MIN {
-        i32::MAX
-    } else {
-        v.abs()
-    }
+    if v == i32::MIN { i32::MAX } else { v.abs() }
 }
 
 fn asr32(v: i32, shift: i32) -> i32 {
@@ -232,7 +228,11 @@ mod qemu_cases {
         put32(&mut c, 0x22f4, ft0);
         put32(&mut c, 0x29cc, n);
         for (idx, v) in samples {
-            put32(&mut c, 0x10 + comp8 as usize * 4 + idx * comp0 as usize * 4, *v);
+            put32(
+                &mut c,
+                0x10 + comp8 as usize * 4 + idx * comp0 as usize * 4,
+                *v,
+            );
         }
         let mut ws = [0u8; 0x4f38];
         put32(&mut ws, 0x26cc, pred);
@@ -284,7 +284,7 @@ mod qemu_cases {
     #[test]
     fn qemu_tail70() {
         let mut samples = [(0usize, 0i32); 70];
-        for i in 0..70 {
+        for (i, slot) in samples.iter_mut().enumerate() {
             let v = match i {
                 64 => 1,
                 65 => -1,
@@ -294,7 +294,7 @@ mod qemu_cases {
                 69 => -0x20000,
                 _ => 0,
             };
-            samples[i] = (i, v);
+            *slot = (i, v);
         }
         let (rep, ws) = run(70, 1, 0x14, 0x10, 7, &samples);
         assert_eq!(rep.cost_sum, 4);
@@ -311,12 +311,12 @@ mod qemu_cases {
             assert_eq!(get32(&ws, 0x2688 + 4 * i), want, "cost {}", i);
         }
         let want_tail = [0, -1, 0, -1, 7, -8];
-        for i in 0..6 {
-            assert_eq!(get32(&ws, 0x1030 + 4 * (64 + i)), want_tail[i]);
+        for (i, want) in want_tail.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x1030 + 4 * (64 + i)), *want);
         }
         let want_tail_recon = [0, -16384, 0, -16384, 114688, -131072];
-        for i in 0..6 {
-            assert_eq!(get32(&ws, 0x30 + 4 * (64 + i)), want_tail_recon[i]);
+        for (i, want) in want_tail_recon.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x30 + 4 * (64 + i)), *want);
         }
     }
 
@@ -336,8 +336,8 @@ mod qemu_cases {
     #[test]
     fn qemu_stride2() {
         let mut samples = [(0usize, 0i32); 12];
-        for i in 0..12 {
-            samples[i] = (i, (i as i32 * 7 - 20) << 14);
+        for (i, slot) in samples.iter_mut().enumerate() {
+            *slot = (i, (i as i32 * 7 - 20) << 14);
         }
         let (rep, ws) = run(12, 2, 0x20, 0x10, -3, &samples);
         assert_eq!(rep.cost_sum, 7);

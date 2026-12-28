@@ -136,11 +136,7 @@ fn rd32_rel(buf: &[u8], base: usize, word_index: i32) -> Result<i32, TrukLpcErro
 }
 
 fn hex_abs(v: i32) -> i32 {
-    if v == i32::MIN {
-        i32::MAX
-    } else {
-        v.abs()
-    }
+    if v == i32::MIN { i32::MAX } else { v.abs() }
 }
 
 /// Arithmetic shift-right of a signed 64-bit value by a Hexagon
@@ -214,8 +210,7 @@ pub fn ax_block_truk_lpc(args: TrukLpcArgs<'_>) -> Result<TrukLpcReport, TrukLpc
     // The loop's `r7 += comp0*4` and `r9 = memw(r7)` are in one packet,
     // so the load observes the packet-start r7: word k is read at
     // source(0) + comp0*4*k (not k+1).
-    let copy_base = (band as isize) * 4 + (comp0xc as isize) * 4 + 0x10
-        - (comp0 as isize) * 0x50;
+    let copy_base = (band as isize) * 4 + (comp0xc as isize) * 4 + 0x10 - (comp0 as isize) * 0x50;
     for k in 0..20usize {
         let off = copy_base + (comp0 as isize) * 4 * k as isize;
         if off < 0 {
@@ -278,7 +273,7 @@ pub fn ax_block_truk_lpc(args: TrukLpcArgs<'_>) -> Result<TrukLpcReport, TrukLpc
             // ws+0x26e0+4L).
             for i in 0..sample_count {
                 let sample = rd32(c, {
-                    let off = sample_row as isize + (i as isize) * sample_stride;
+                    let off = sample_row + (i as isize) * sample_stride;
                     if off < 0 {
                         return Err(TrukLpcError::RegionTooSmall);
                     }
@@ -315,7 +310,7 @@ pub fn ax_block_truk_lpc(args: TrukLpcArgs<'_>) -> Result<TrukLpcReport, TrukLpc
             // starts at 0.
             for i in 0..sample_count {
                 let sample = rd32(c, {
-                    let off = sample_row as isize + (i as isize) * sample_stride;
+                    let off = sample_row + (i as isize) * sample_stride;
                     if off < 0 {
                         return Err(TrukLpcError::RegionTooSmall);
                     }
@@ -395,137 +390,567 @@ mod qemu_cases {
     use super::*;
 
     fn put32(buf: &mut [u8], off: usize, v: i32) {
-        buf[off..off+4].copy_from_slice(&v.to_le_bytes());
+        buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
     }
 
     fn get32(buf: &[u8], off: usize) -> i32 {
-        i32::from_le_bytes([buf[off],buf[off+1],buf[off+2],buf[off+3]])
+        i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
     }
 
     #[test]
     fn qemu_posneg() {
         let mut c = [0u8; 0x2a24];
-        put32(&mut c, 0, 1); put32(&mut c, 8, 20); put32(&mut c, 0xc, 20);
-        put32(&mut c, 0x21b0, 8); put32(&mut c, 0x21bc, 0); put32(&mut c, 0x22f4, 0x10); put32(&mut c, 0x29cc, 20);
-        let copy = [-300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, -120, -80, -40, 10, 60, 110, 160, 210];
-        for (i,v) in copy.iter().enumerate() { put32(&mut c, 0x10 + 4*i, *v); }
-        let samples = [0, 81920, -49152, 163840, 114688, -327680, 245760, 16384, -131072, 196608, 409600, -491520, 65536, 147456, -278528, 360448, 0, -16384, 540672, -737280];
-        for (i,v) in samples.iter().enumerate() { put32(&mut c, 96 + 4*i, *v); }
+        put32(&mut c, 0, 1);
+        put32(&mut c, 8, 20);
+        put32(&mut c, 0xc, 20);
+        put32(&mut c, 0x21b0, 8);
+        put32(&mut c, 0x21bc, 0);
+        put32(&mut c, 0x22f4, 0x10);
+        put32(&mut c, 0x29cc, 20);
+        let copy = [
+            -300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, -120, -80, -40, 10, 60,
+            110, 160, 210,
+        ];
+        for (i, v) in copy.iter().enumerate() {
+            put32(&mut c, 0x10 + 4 * i, *v);
+        }
+        let samples = [
+            0, 81920, -49152, 163840, 114688, -327680, 245760, 16384, -131072, 196608, 409600,
+            -491520, 65536, 147456, -278528, 360448, 0, -16384, 540672, -737280,
+        ];
+        for (i, v) in samples.iter().enumerate() {
+            put32(&mut c, 96 + 4 * i, *v);
+        }
         let mut ws = [0u8; 0x4f38];
-        let coeffs = [134217728, -67108864, 33554432, -16777216, 8388608, -4194304, 2097152, -1048576];
-        for (i,v) in coeffs.iter().enumerate() { put32(&mut ws, 0x26e4 + 4*i, *v); }
+        let coeffs = [
+            134217728, -67108864, 33554432, -16777216, 8388608, -4194304, 2097152, -1048576,
+        ];
+        for (i, v) in coeffs.iter().enumerate() {
+            put32(&mut ws, 0x26e4 + 4 * i, *v);
+        }
         let mut wb = [0u8; 0x5200];
-        let rep = ax_block_truk_lpc(TrukLpcArgs { c: &c, ws: &mut ws, wb: &mut wb, band: 0 }).unwrap();
-        assert_eq!(rep.cost_sum, 8); assert_eq!(rep.cost_or, 8); assert_eq!(rep.max_cost, 8);
-        assert_eq!(get32(&ws, 0x14), 8); assert_eq!(get32(&ws, 0x18), 8); assert_eq!(get32(&ws, 0x20), 0);
+        let rep = ax_block_truk_lpc(TrukLpcArgs {
+            c: &c,
+            ws: &mut ws,
+            wb: &mut wb,
+            band: 0,
+        })
+        .unwrap();
+        assert_eq!(rep.cost_sum, 8);
+        assert_eq!(rep.cost_or, 8);
+        assert_eq!(rep.max_cost, 8);
+        assert_eq!(get32(&ws, 0x14), 8);
+        assert_eq!(get32(&ws, 0x18), 8);
+        assert_eq!(get32(&ws, 0x20), 0);
         assert_eq!(get32(&ws, 0x2038) as u32, 0u32);
         assert_eq!(get32(&ws, 0x2784), 0);
         assert_eq!(get32(&ws, 0x2684), rep.max_cost);
         let costs = [8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        for (i,v) in costs.iter().enumerate() { assert_eq!(get32(&ws, 0x2688 + 4*i), *v, "cost/dense idx {}", i); }
+        for (i, v) in costs.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x2688 + 4 * i), *v, "cost/dense idx {}", i);
+        }
         let exports = [0, 0, 0, 0];
-        for (i,v) in exports.iter().enumerate() { assert_eq!(get32(&ws, 0x26d4 + 4*i), *v); }
-        let residual = [0, 5, -8, 16, -6, -21, 35, -24, 4, 14, 12, -48, 43, -15, -14, 38, -30, 14, 27, -75];
-        for (i,v) in residual.iter().enumerate() { assert_eq!(get32(&ws, 0x1030 + 4*i), *v, "residual {}", i); }
-        let recon = [0, 81920, -49152, 163840, 114688, -327680, 245760, 16384, -131072, 196608, 409600, -491520, 65536, 147456, -278528, 360448, 0, -16384, 540672, -737280];
-        for (i,v) in recon.iter().enumerate() { assert_eq!(get32(&ws, 0x30 + 4*i), *v, "recon {}", i); }
-        let wb_copy = [-300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, -120, -80, -40, 10, 60, 110, 160, 210];
-        for (i,v) in wb_copy.iter().enumerate() { assert_eq!(get32(&wb, 0x4f38 + 4*i), *v, "wb_copy {}", i); }
-        let wb_recon = [0, 81920, -49152, 163840, 114688, -327680, 245760, 16384, -131072, 196608, 409600, -491520, 65536, 147456, -278528, 360448, 0, -16384, 540672, -737280];
-        for (i,v) in wb_recon.iter().enumerate() { assert_eq!(get32(&wb, 0x4f88 + 4*i), *v, "wb_recon {}", i); }
+        for (i, v) in exports.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x26d4 + 4 * i), *v);
+        }
+        let residual = [
+            0, 5, -8, 16, -6, -21, 35, -24, 4, 14, 12, -48, 43, -15, -14, 38, -30, 14, 27, -75,
+        ];
+        for (i, v) in residual.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x1030 + 4 * i), *v, "residual {}", i);
+        }
+        let recon = [
+            0, 81920, -49152, 163840, 114688, -327680, 245760, 16384, -131072, 196608, 409600,
+            -491520, 65536, 147456, -278528, 360448, 0, -16384, 540672, -737280,
+        ];
+        for (i, v) in recon.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x30 + 4 * i), *v, "recon {}", i);
+        }
+        let wb_copy = [
+            -300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, -120, -80, -40, 10, 60,
+            110, 160, 210,
+        ];
+        for (i, v) in wb_copy.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f38 + 4 * i), *v, "wb_copy {}", i);
+        }
+        let wb_recon = [
+            0, 81920, -49152, 163840, 114688, -327680, 245760, 16384, -131072, 196608, 409600,
+            -491520, 65536, 147456, -278528, 360448, 0, -16384, 540672, -737280,
+        ];
+        for (i, v) in wb_recon.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f88 + 4 * i), *v, "wb_recon {}", i);
+        }
     }
     #[test]
     fn qemu_scale() {
         let mut c = [0u8; 0x2a24];
-        put32(&mut c, 0, 1); put32(&mut c, 8, 0); put32(&mut c, 0xc, 20);
-        put32(&mut c, 0x21b0, 8); put32(&mut c, 0x21bc, 1); put32(&mut c, 0x22f4, 0x10); put32(&mut c, 0x29cc, 12);
-        let copy = [4096, -8192, 12288, -16384, 20480, -24576, 28672, -32768, 36864, -40960, 45056, -49152, 286331153, -572662306, 858993459, -1145324612, 305419896, -591751049, 11259375, -64];
-        for (i,v) in copy.iter().enumerate() { put32(&mut c, 0x10 + 4*i, *v); }
+        put32(&mut c, 0, 1);
+        put32(&mut c, 8, 0);
+        put32(&mut c, 0xc, 20);
+        put32(&mut c, 0x21b0, 8);
+        put32(&mut c, 0x21bc, 1);
+        put32(&mut c, 0x22f4, 0x10);
+        put32(&mut c, 0x29cc, 12);
+        let copy = [
+            4096,
+            -8192,
+            12288,
+            -16384,
+            20480,
+            -24576,
+            28672,
+            -32768,
+            36864,
+            -40960,
+            45056,
+            -49152,
+            286331153,
+            -572662306,
+            858993459,
+            -1145324612,
+            305419896,
+            -591751049,
+            11259375,
+            -64,
+        ];
+        for (i, v) in copy.iter().enumerate() {
+            put32(&mut c, 0x10 + 4 * i, *v);
+        }
         let mut ws = [0u8; 0x4f38];
-        let coeffs = [16777216, -8388608, 4194304, -2097152, 1048576, -524288, 262144, -131072];
-        for (i,v) in coeffs.iter().enumerate() { put32(&mut ws, 0x26e4 + 4*i, *v); }
+        let coeffs = [
+            16777216, -8388608, 4194304, -2097152, 1048576, -524288, 262144, -131072,
+        ];
+        for (i, v) in coeffs.iter().enumerate() {
+            put32(&mut ws, 0x26e4 + 4 * i, *v);
+        }
         let mut wb = [0u8; 0x5200];
-        let rep = ax_block_truk_lpc(TrukLpcArgs { c: &c, ws: &mut ws, wb: &mut wb, band: 0 }).unwrap();
-        assert_eq!(rep.cost_sum, 13); assert_eq!(rep.cost_or, 13); assert_eq!(rep.max_cost, 13);
-        assert_eq!(get32(&ws, 0x14), 13); assert_eq!(get32(&ws, 0x18), 13); assert_eq!(get32(&ws, 0x20), 0);
+        let rep = ax_block_truk_lpc(TrukLpcArgs {
+            c: &c,
+            ws: &mut ws,
+            wb: &mut wb,
+            band: 0,
+        })
+        .unwrap();
+        assert_eq!(rep.cost_sum, 13);
+        assert_eq!(rep.cost_or, 13);
+        assert_eq!(rep.max_cost, 13);
+        assert_eq!(get32(&ws, 0x14), 13);
+        assert_eq!(get32(&ws, 0x18), 13);
+        assert_eq!(get32(&ws, 0x20), 0);
         assert_eq!(get32(&ws, 0x2038) as u32, 1u32);
         assert_eq!(get32(&ws, 0x2784), 22);
         assert_eq!(get32(&ws, 0x2684), rep.max_cost);
         let costs = [13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        for (i,v) in costs.iter().enumerate() { assert_eq!(get32(&ws, 0x2688 + 4*i), *v, "cost/dense idx {}", i); }
+        for (i, v) in costs.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x2688 + 4 * i), *v, "cost/dense idx {}", i);
+        }
         let exports = [-1, 2, -142, 72];
-        for (i,v) in exports.iter().enumerate() { assert_eq!(get32(&ws, 0x26d4 + 4*i), *v); }
+        for (i, v) in exports.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x26d4 + 4 * i), *v);
+        }
         let residual = [2324, -1155, 560, -255, 94, -40, 2, -3, 2, -3, 3, -4];
-        for (i,v) in residual.iter().enumerate() { assert_eq!(get32(&ws, 0x1030 + 4*i), *v, "residual {}", i); }
-        let recon = [0, -16384, 0, -16384, 16384, -32768, 16384, -32768, 32768, -49152, 32768, -49152];
-        for (i,v) in recon.iter().enumerate() { assert_eq!(get32(&ws, 0x30 + 4*i), *v, "recon {}", i); }
-        let wb_copy = [4096, -8192, 12288, -16384, 20480, -24576, 28672, -32768, 36864, -40960, 45056, -49152, 286331153, -572662306, 858993459, -1145324612, 301989888, -595591168, 8388608, -4194304];
-        for (i,v) in wb_copy.iter().enumerate() { assert_eq!(get32(&wb, 0x4f38 + 4*i), *v, "wb_copy {}", i); }
-        let wb_recon = [0, -16384, 0, -16384, 16384, -32768, 16384, -32768, 32768, -49152, 32768, -49152];
-        for (i,v) in wb_recon.iter().enumerate() { assert_eq!(get32(&wb, 0x4f88 + 4*i), *v, "wb_recon {}", i); }
+        for (i, v) in residual.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x1030 + 4 * i), *v, "residual {}", i);
+        }
+        let recon = [
+            0, -16384, 0, -16384, 16384, -32768, 16384, -32768, 32768, -49152, 32768, -49152,
+        ];
+        for (i, v) in recon.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x30 + 4 * i), *v, "recon {}", i);
+        }
+        let wb_copy = [
+            4096,
+            -8192,
+            12288,
+            -16384,
+            20480,
+            -24576,
+            28672,
+            -32768,
+            36864,
+            -40960,
+            45056,
+            -49152,
+            286331153,
+            -572662306,
+            858993459,
+            -1145324612,
+            301989888,
+            -595591168,
+            8388608,
+            -4194304,
+        ];
+        for (i, v) in wb_copy.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f38 + 4 * i), *v, "wb_copy {}", i);
+        }
+        let wb_recon = [
+            0, -16384, 0, -16384, 16384, -32768, 16384, -32768, 32768, -49152, 32768, -49152,
+        ];
+        for (i, v) in wb_recon.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f88 + 4 * i), *v, "wb_recon {}", i);
+        }
     }
     #[test]
     fn qemu_lzero() {
         let mut c = [0u8; 0x2a24];
-        put32(&mut c, 0, 1); put32(&mut c, 8, 20); put32(&mut c, 0xc, 20);
-        put32(&mut c, 0x21b0, 0); put32(&mut c, 0x21bc, 0); put32(&mut c, 0x22f4, 0x10); put32(&mut c, 0x29cc, 10);
-        let copy = [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119];
-        for (i,v) in copy.iter().enumerate() { put32(&mut c, 0x10 + 4*i, *v); }
-        let samples = [2015232, -7471104, 12926976, -16564224, 0, 16384, -16384, 536854528, -536870912, 688128];
-        for (i,v) in samples.iter().enumerate() { put32(&mut c, 96 + 4*i, *v); }
+        put32(&mut c, 0, 1);
+        put32(&mut c, 8, 20);
+        put32(&mut c, 0xc, 20);
+        put32(&mut c, 0x21b0, 0);
+        put32(&mut c, 0x21bc, 0);
+        put32(&mut c, 0x22f4, 0x10);
+        put32(&mut c, 0x29cc, 10);
+        let copy = [
+            100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+            117, 118, 119,
+        ];
+        for (i, v) in copy.iter().enumerate() {
+            put32(&mut c, 0x10 + 4 * i, *v);
+        }
+        let samples = [
+            2015232, -7471104, 12926976, -16564224, 0, 16384, -16384, 536854528, -536870912, 688128,
+        ];
+        for (i, v) in samples.iter().enumerate() {
+            put32(&mut c, 96 + 4 * i, *v);
+        }
         let mut ws = [0u8; 0x4f38];
         let coeffs = [0, 0, 0, 0, 0, 0, 0, 0];
-        for (i,v) in coeffs.iter().enumerate() { put32(&mut ws, 0x26e4 + 4*i, *v); }
+        for (i, v) in coeffs.iter().enumerate() {
+            put32(&mut ws, 0x26e4 + 4 * i, *v);
+        }
         let mut wb = [0u8; 0x5200];
-        let rep = ax_block_truk_lpc(TrukLpcArgs { c: &c, ws: &mut ws, wb: &mut wb, band: 0 }).unwrap();
-        assert_eq!(rep.cost_sum, 16); assert_eq!(rep.cost_or, 16); assert_eq!(rep.max_cost, 16);
-        assert_eq!(get32(&ws, 0x14), 16); assert_eq!(get32(&ws, 0x18), 16); assert_eq!(get32(&ws, 0x20), 0);
+        let rep = ax_block_truk_lpc(TrukLpcArgs {
+            c: &c,
+            ws: &mut ws,
+            wb: &mut wb,
+            band: 0,
+        })
+        .unwrap();
+        assert_eq!(rep.cost_sum, 16);
+        assert_eq!(rep.cost_or, 16);
+        assert_eq!(rep.max_cost, 16);
+        assert_eq!(get32(&ws, 0x14), 16);
+        assert_eq!(get32(&ws, 0x18), 16);
+        assert_eq!(get32(&ws, 0x20), 0);
         assert_eq!(get32(&ws, 0x2038) as u32, 0u32);
         assert_eq!(get32(&ws, 0x2784), 0);
         assert_eq!(get32(&ws, 0x2684), rep.max_cost);
         let costs = [16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        for (i,v) in costs.iter().enumerate() { assert_eq!(get32(&ws, 0x2688 + 4*i), *v, "cost/dense idx {}", i); }
+        for (i, v) in costs.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x2688 + 4 * i), *v, "cost/dense idx {}", i);
+        }
         let exports = [0, 0, 0, 0];
-        for (i,v) in exports.iter().enumerate() { assert_eq!(get32(&ws, 0x26d4 + 4*i), *v); }
+        for (i, v) in exports.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x26d4 + 4 * i), *v);
+        }
         let residual = [123, -456, 789, -1011, 0, 1, -1, 32767, -32768, 42];
-        for (i,v) in residual.iter().enumerate() { assert_eq!(get32(&ws, 0x1030 + 4*i), *v, "residual {}", i); }
-        let recon = [2015232, -7471104, 12926976, -16564224, 0, 16384, -16384, 536854528, -536870912, 688128];
-        for (i,v) in recon.iter().enumerate() { assert_eq!(get32(&ws, 0x30 + 4*i), *v, "recon {}", i); }
-        let wb_copy = [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119];
-        for (i,v) in wb_copy.iter().enumerate() { assert_eq!(get32(&wb, 0x4f38 + 4*i), *v, "wb_copy {}", i); }
-        let wb_recon = [2015232, -7471104, 12926976, -16564224, 0, 16384, -16384, 536854528, -536870912, 688128];
-        for (i,v) in wb_recon.iter().enumerate() { assert_eq!(get32(&wb, 0x4f88 + 4*i), *v, "wb_recon {}", i); }
+        for (i, v) in residual.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x1030 + 4 * i), *v, "residual {}", i);
+        }
+        let recon = [
+            2015232, -7471104, 12926976, -16564224, 0, 16384, -16384, 536854528, -536870912, 688128,
+        ];
+        for (i, v) in recon.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x30 + 4 * i), *v, "recon {}", i);
+        }
+        let wb_copy = [
+            100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116,
+            117, 118, 119,
+        ];
+        for (i, v) in wb_copy.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f38 + 4 * i), *v, "wb_copy {}", i);
+        }
+        let wb_recon = [
+            2015232, -7471104, 12926976, -16564224, 0, 16384, -16384, 536854528, -536870912, 688128,
+        ];
+        for (i, v) in wb_recon.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f88 + 4 * i), *v, "wb_recon {}", i);
+        }
     }
     #[test]
     fn qemu_tail70() {
         let mut c = [0u8; 0x2a24];
-        put32(&mut c, 0, 1); put32(&mut c, 8, 20); put32(&mut c, 0xc, 20);
-        put32(&mut c, 0x21b0, 0); put32(&mut c, 0x21bc, 0); put32(&mut c, 0x22f4, 0x10); put32(&mut c, 0x29cc, 70);
-        let copy = [-30, -23, -16, -9, -2, 5, 12, 19, 26, 33, 40, 47, 54, 61, 68, 75, 82, 89, 96, 103];
-        for (i,v) in copy.iter().enumerate() { put32(&mut c, 0x10 + 4*i, *v); }
-        let samples = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16384, -16384, 32768, -32768, 2147467264, -2147483648];
-        for (i,v) in samples.iter().enumerate() { put32(&mut c, 96 + 4*i, *v); }
+        put32(&mut c, 0, 1);
+        put32(&mut c, 8, 20);
+        put32(&mut c, 0xc, 20);
+        put32(&mut c, 0x21b0, 0);
+        put32(&mut c, 0x21bc, 0);
+        put32(&mut c, 0x22f4, 0x10);
+        put32(&mut c, 0x29cc, 70);
+        let copy = [
+            -30, -23, -16, -9, -2, 5, 12, 19, 26, 33, 40, 47, 54, 61, 68, 75, 82, 89, 96, 103,
+        ];
+        for (i, v) in copy.iter().enumerate() {
+            put32(&mut c, 0x10 + 4 * i, *v);
+        }
+        let samples = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            16384,
+            -16384,
+            32768,
+            -32768,
+            2147467264,
+            -2147483648,
+        ];
+        for (i, v) in samples.iter().enumerate() {
+            put32(&mut c, 96 + 4 * i, *v);
+        }
         let mut ws = [0u8; 0x4f38];
         let coeffs = [0, 0, 0, 0, 0, 0, 0, 0];
-        for (i,v) in coeffs.iter().enumerate() { put32(&mut ws, 0x26e4 + 4*i, *v); }
+        for (i, v) in coeffs.iter().enumerate() {
+            put32(&mut ws, 0x26e4 + 4 * i, *v);
+        }
         let mut wb = [0u8; 0x5200];
-        let rep = ax_block_truk_lpc(TrukLpcArgs { c: &c, ws: &mut ws, wb: &mut wb, band: 0 }).unwrap();
-        assert_eq!(rep.cost_sum, 18); assert_eq!(rep.cost_or, 18); assert_eq!(rep.max_cost, 18);
-        assert_eq!(get32(&ws, 0x14), 18); assert_eq!(get32(&ws, 0x18), 18); assert_eq!(get32(&ws, 0x20), 0);
+        let rep = ax_block_truk_lpc(TrukLpcArgs {
+            c: &c,
+            ws: &mut ws,
+            wb: &mut wb,
+            band: 0,
+        })
+        .unwrap();
+        assert_eq!(rep.cost_sum, 18);
+        assert_eq!(rep.cost_or, 18);
+        assert_eq!(rep.max_cost, 18);
+        assert_eq!(get32(&ws, 0x14), 18);
+        assert_eq!(get32(&ws, 0x18), 18);
+        assert_eq!(get32(&ws, 0x20), 0);
         assert_eq!(get32(&ws, 0x2038) as u32, 0u32);
         assert_eq!(get32(&ws, 0x2784), 0);
         assert_eq!(get32(&ws, 0x2684), rep.max_cost);
         let costs = [0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-        for (i,v) in costs.iter().enumerate() { assert_eq!(get32(&ws, 0x2688 + 4*i), *v, "cost/dense idx {}", i); }
+        for (i, v) in costs.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x2688 + 4 * i), *v, "cost/dense idx {}", i);
+        }
         let exports = [0, 0, 0, 0];
-        for (i,v) in exports.iter().enumerate() { assert_eq!(get32(&ws, 0x26d4 + 4*i), *v); }
-        let residual = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, -1, 2, -2, 131071, -131072];
-        for (i,v) in residual.iter().enumerate() { assert_eq!(get32(&ws, 0x1030 + 4*i), *v, "residual {}", i); }
-        let recon = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16384, -16384, 32768, -32768, 2147467264, -2147483648];
-        for (i,v) in recon.iter().enumerate() { assert_eq!(get32(&ws, 0x30 + 4*i), *v, "recon {}", i); }
-        let wb_copy = [-30, -23, -16, -9, -2, 5, 12, 19, 26, 33, 40, 47, 54, 61, 68, 75, 82, 89, 96, 103];
-        for (i,v) in wb_copy.iter().enumerate() { assert_eq!(get32(&wb, 0x4f38 + 4*i), *v, "wb_copy {}", i); }
-        let wb_recon = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16384, -16384, 32768, -32768, 2147467264, -2147483648];
-        for (i,v) in wb_recon.iter().enumerate() { assert_eq!(get32(&wb, 0x4f88 + 4*i), *v, "wb_recon {}", i); }
+        for (i, v) in exports.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x26d4 + 4 * i), *v);
+        }
+        let residual = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 1, -1, 2, -2, 131071, -131072,
+        ];
+        for (i, v) in residual.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x1030 + 4 * i), *v, "residual {}", i);
+        }
+        let recon = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            16384,
+            -16384,
+            32768,
+            -32768,
+            2147467264,
+            -2147483648,
+        ];
+        for (i, v) in recon.iter().enumerate() {
+            assert_eq!(get32(&ws, 0x30 + 4 * i), *v, "recon {}", i);
+        }
+        let wb_copy = [
+            -30, -23, -16, -9, -2, 5, 12, 19, 26, 33, 40, 47, 54, 61, 68, 75, 82, 89, 96, 103,
+        ];
+        for (i, v) in wb_copy.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f38 + 4 * i), *v, "wb_copy {}", i);
+        }
+        let wb_recon = [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            16384,
+            -16384,
+            32768,
+            -32768,
+            2147467264,
+            -2147483648,
+        ];
+        for (i, v) in wb_recon.iter().enumerate() {
+            assert_eq!(get32(&wb, 0x4f88 + 4 * i), *v, "wb_recon {}", i);
+        }
     }
 }
