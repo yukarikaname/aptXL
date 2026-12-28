@@ -171,6 +171,33 @@ pub fn run_framing_chain(
     }
 }
 
+/// The interlude "park" — the round-18 capture-pinned handle transform
+/// that runs BETWEEN the frame's two `AxFramerWr2Pkt` moves (main chain
+/// return 0x45bc → Loop B return 0x479c). The vendor writer is not
+/// pinned yet (candidates: OnChunkComplete / SetCfg×2 / WrOLAHdr / BPA /
+/// the ComprRun#2 prologue — the Wr2Pkt bookkeeping body itself was
+/// ruled out by disassembly); the transform is identical across all
+/// three observed frames (f1/f2/f3 of `.scratch/wr2pkt_roll.log` +
+/// `.scratch/drive_entry.log`):
+///
+/// ```text
+/// data[0] := acc    commit the pending partial byte at the buffer
+///                   front — it becomes the FIRST byte of the Loop B
+///                   move (the two ENC copies differ by it)
+/// acc := 0          the used bits are discarded
+/// bitpos unchanged  (capture: 1→1, 7→7, 7→7)
+/// write := base+1   drive#2's drains start after the parked byte
+/// desc wo := 0      empty the pending window
+/// ```
+pub fn park_pending_acc(handle: &mut BitBuffer, desc: &mut SrcDesc, data: &mut [u8]) {
+    if let Some(b) = data.first_mut() {
+        *b = handle.acc;
+    }
+    handle.acc = 0;
+    handle.write = desc.base.wrapping_add(1);
+    desc.write_off = 0;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +392,192 @@ mod tests {
             }
             FramerBegainOut::Long { .. } => panic!("expected short"),
         }
+    }
+
+    /// Round 18 — the ENC_OUT roll replay: the f2/f3 steady-state frame
+    /// reproduced BYTE-EXACT from the vendor capture (`wr2pkt_probe.py`,
+    /// `.scratch/wr2pkt_roll.log` + `.scratch/drive_entry.log`) through
+    /// the mirrored primitives. The round-15z "two shifted copies" were
+    /// the frame's TWO Wr2Pkt moves (main chain r31=0x45bc + Loop B
+    /// r31=0x479c), both bookkeeping path (gate=1, c29fc=1), with the
+    /// interlude park between them:
+    ///
+    /// ```text
+    /// Begain     framer wo=3 (enc[0..3] = 00 12 00)
+    /// drive#1    comp desc wo=6, data[0..6] = 04 20 80 49 24 92
+    /// Wr2Pkt#1   move comp[0..6] → enc[3..9] (wo 3→9); the bookkeeping
+    ///            zeroes ro==wo; the handle parks at read=write=base
+    /// park       data[0] := acc(0); write=+1; wo=0; bp preserved
+    /// drive#2    data[1..6] = 04 10 09 24 92 (5 drains); wo=6,
+    ///            handle {acc=0x40, bp=4, write=+6}
+    /// Wr2Pkt#2   move comp[0..6] → enc[9..15] (wo 9→15)
+    /// finalize   enc[1] = 0x81 (round 15x WrPadding), marker enc[15]=0x80
+    /// ```
+    ///
+    /// The vendor FINAL enc: `04008100 24498020 10040092 80922409`.
+    #[test]
+    fn roll_replay_enc_out_exact() {
+        const ENC_BASE: i32 = 0x5E000;
+        const DATA_BASE: i32 = 0x473C0;
+
+        // The enc pre-state: Begain's 3 bytes (reserved 00 + the f3
+        // header drain 0x12 + 00) + the stale enc[3] from the previous
+        // frame (the capture shows it; the first move overwrites it).
+        let mut enc = [0u8; 32];
+        enc[1] = 0x12;
+        enc[3] = 0x04;
+
+        let mut framer_desc = SrcDesc {
+            base: ENC_BASE,
+            read_off: 0,
+            write_off: 3,
+            x: 0x800,
+        };
+        let mut comp_desc = SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 6,
+            x: 0xA38,
+        };
+
+        // drive#1's output at the Wr2Pkt#1 entry (capture: desc wo=6,
+        // handle {acc=0, bp=7, write=+6, spare=0x47df8}).
+        let mut data = [0u8; 32];
+        data[0..6].copy_from_slice(&[0x04, 0x20, 0x80, 0x49, 0x24, 0x92]);
+        let mut handle = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 6,
+            x: 0xA38,
+        });
+        handle.bitpos = 7;
+
+        // Move #1 (main chain; gate=1 → bookkeeping).
+        let out1 = framer_wr2pkt(
+            1,
+            1,
+            &mut framer_desc,
+            &mut comp_desc,
+            &mut handle,
+            &mut enc,
+            &mut data,
+        );
+        assert_eq!(
+            framer_desc.write_off, 9,
+            "the move advanced the framer cursor 3→9"
+        );
+        assert_eq!(&enc[3..9], &[0x04, 0x20, 0x80, 0x49, 0x24, 0x92]);
+        assert_eq!(
+            (comp_desc.read_off, comp_desc.write_off),
+            (0, 0),
+            "ro==wo after the move → the bookkeeping zeroes both"
+        );
+        assert_eq!((out1.c2290, out1.c2294), (DATA_BASE, DATA_BASE));
+        handle.read = out1.c2290;
+        handle.write = out1.c2294;
+
+        // The interlude park (the drive#2-entry capture: data[0]=acc,
+        // {acc=0, bp=7, write=+1}, desc wo=0).
+        park_pending_acc(&mut handle, &mut comp_desc, &mut data);
+        assert_eq!(data[0], 0x00, "the pending acc parked at the front");
+        assert_eq!((handle.acc, handle.bitpos), (0x00, 7));
+        assert_eq!(handle.write, DATA_BASE + 1);
+        assert_eq!(comp_desc.write_off, 0);
+
+        // drive#2's output at the Wr2Pkt#2 entry (capture: data =
+        // 00 04 10 09 24 92, desc wo=6, handle {acc=0x40, bp=4,
+        // write=+6}) — the drive internals are pinned by the separate
+        // fixtures; the roll test injects the captured state.
+        data[0..6].copy_from_slice(&[0x00, 0x04, 0x10, 0x09, 0x24, 0x92]);
+        comp_desc.write_off = 6;
+        handle.acc = 0x40;
+        handle.bitpos = 4;
+        handle.write = DATA_BASE + 6;
+
+        // Move #2 (Loop B; gate=1 → bookkeeping).
+        let out2 = framer_wr2pkt(
+            1,
+            1,
+            &mut framer_desc,
+            &mut comp_desc,
+            &mut handle,
+            &mut enc,
+            &mut data,
+        );
+        assert_eq!(framer_desc.write_off, 15, "the move advanced 9→15");
+        assert_eq!(&enc[9..15], &[0x00, 0x04, 0x10, 0x09, 0x24, 0x92]);
+        assert_eq!((out2.c2290, out2.c2294), (DATA_BASE, DATA_BASE));
+
+        // The finalize (rounds 15x/18): the WrPadding 0x81 at enc[1]
+        // and the 0x80 marker at the payload end.
+        enc[1] = 0x81;
+        enc[framer_desc.write_off as usize] = 0x80;
+
+        // The vendor FINAL ENC_OUT — byte-exact.
+        let want: [u8; 16] = [
+            0x00, 0x81, 0x00, 0x04, 0x20, 0x80, 0x49, 0x24, 0x92, 0x00, 0x04, 0x10, 0x09, 0x24,
+            0x92, 0x80,
+        ];
+        assert_eq!(enc[..16], want);
+    }
+
+    /// Round 18 — the f0 single-move geometry: f0 runs ONE drive and ONE
+    /// Wr2Pkt (the Loop B site — f0 enters through the state[8]!=1 gate
+    /// route, so the main-chain call never fires), with the Begain cursor
+    /// at wo=2 (its carry {acc=0x10, bp=4} pre-occupies fewer bits than
+    /// f2/f3's {0x4, 2}). The 9-byte packet: reserved + 0x81 + the
+    /// 6-byte payload + the 0x80 marker — the vendor's f0 OUT0
+    /// `0x85108100` (00 81 10 85) + `00 92 49 24 80`.
+    #[test]
+    fn roll_replay_f0_single_move() {
+        const ENC_BASE: i32 = 0x5E000;
+        const DATA_BASE: i32 = 0x473C0;
+
+        let mut enc = [0u8; 32];
+        enc[1] = 0x20; // the f0 Begain header drain
+
+        let mut framer_desc = SrcDesc {
+            base: ENC_BASE,
+            read_off: 0,
+            write_off: 2,
+            x: 0x800,
+        };
+        let mut comp_desc = SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 6,
+            x: 0xA38,
+        };
+        // The f0 drive#1 output (Wr2Pkt entry capture: data =
+        // 10 85 00 92 49 24, handle {acc=0, bp=8, write=+6}).
+        let mut data = [0u8; 32];
+        data[0..6].copy_from_slice(&[0x10, 0x85, 0x00, 0x92, 0x49, 0x24]);
+        let mut handle = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 6,
+            x: 0xA38,
+        });
+        handle.bitpos = 8;
+
+        let out = framer_wr2pkt(
+            1,
+            1,
+            &mut framer_desc,
+            &mut comp_desc,
+            &mut handle,
+            &mut enc,
+            &mut data,
+        );
+        assert_eq!(framer_desc.write_off, 8, "the move advanced 2→8");
+        assert_eq!(&enc[2..8], &[0x10, 0x85, 0x00, 0x92, 0x49, 0x24]);
+        assert_eq!((out.c2290, out.c2294), (DATA_BASE, DATA_BASE));
+
+        // The finalize: enc[1] = 0x81 + the marker at the payload end.
+        enc[1] = 0x81;
+        enc[framer_desc.write_off as usize] = 0x80;
+
+        let want: [u8; 9] = [0x00, 0x81, 0x10, 0x85, 0x00, 0x92, 0x49, 0x24, 0x80];
+        assert_eq!(enc[..9], want);
     }
 }

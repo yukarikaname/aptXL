@@ -199,7 +199,7 @@ pub use process::{
     compressor_process, on_chunk_complete,
 };
 pub use quant::{DeltaState, QuantError, QuantState, QuantTables, R3Quantizer};
-pub use replay::{ChainOut, ComposerOut, FramerModel, run_framing_chain};
+pub use replay::{ChainOut, ComposerOut, FramerModel, park_pending_acc, run_framing_chain};
 pub use rice::{
     RiceError, RiceWords, encode_words, read_signed_rice, signed_rice_len, signed_rice_split,
     write_rice, write_signed_rice,

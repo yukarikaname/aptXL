@@ -4155,6 +4155,62 @@ shifted copies in ENC_OUT (enc[4..12] = data[2..9]+data[0],
 enc[12..20] = data[1..9]) need the per-front Wr2Pkt `buf_move`
 sequence with the real descriptor offsets — the next probe target.
 
+**Round 18 — the ENC_OUT roll DECODED and replayed byte-exact: the
+"two shifted copies" are the frame's TWO Wr2Pkt moves + the interlude
+park; the reference stream is refreshed for the 294-flip image.**
+
+`wr2pkt_probe.py` (Z0 breakpoint at the `AxFramerWr2Pkt` entry 0x6cec,
+or an alternate address via argv[2]) over the healthy 4-frame run
+captured the mid-call state the post-run dumps could never show
+(`.scratch/wr2pkt_roll.log` + `.scratch/drive_entry.log`). Findings:
+
+1. **Two Wr2Pkt calls per frame** (f1-f3): return address 0x45bc (the
+   main packet chain) and 0x479c (Loop B). Both take the bookkeeping
+   path (gate=1, c29fc=1). Each performs the unconditional `buf_move`
+   of the composer pending window `[ro..wo]` into the framer buffer at
+   the framer write cursor — the round-15z "payload written twice with
+   a 1-byte shift" is this, NOT a bufA/bufB roll.
+
+2. **The interlude park** — between the two moves the composer handle
+   undergoes a capture-identical transform (f1/f2/f3):
+   `data[0] := acc; acc := 0; bitpos unchanged; write := base+1;
+   desc wo := 0`. The parked byte becomes the FIRST byte of the Loop B
+   move — the two ENC copies differ by it (f1: acc 0x48 → data[0]).
+   The Wr2Pkt bookkeeping body is ruled out as the writer (disasm
+   0x6d44-0x6d80: offset zeroing + c2290/c2294 sync only); candidates:
+   OnChunkComplete / SetCfg×2 / WrOLAHdr / BPA / the ComprRun#2
+   prologue. Modelled as `replay::park_pending_acc`.
+
+3. **The drive-entry trace (0xb390)**: 7 hits = f0:1 + f1:2 + f2:2 +
+   f3:2 — f0 runs ONE drive through the Loop B site only (its
+   state[8]!=1 gate route skips the main chain; its Begain leaves the
+   cursor at wo=2, not 3). The Begain carry transfers captured per
+   frame: f0/f1 {acc=0x10, bp=4}, f2/f3 {acc=0x4, bp=2}. Every drive
+   writes 43 bits on the current image (f1: +0→+5/+1→+7 drains; f2/f3:
+   +0→+6/+1→+6) — the old-image caseG3's 64-bit shape does NOT carry
+   over; the drive fixtures need re-capture on the 294-flip image.
+
+4. **The finalize** (round 15x confirmed directly): the only hit-#7→
+   FINAL delta is enc[1]: 0x12→0x81 (the WrPadding write); the 0x80
+   marker lands at the payload end (enc[15] steady state, enc[8] for
+   f0's 9-byte packet).
+
+5. **The refreshed reference stream** (294-flip hardware-accurate
+   image): FINAL `OUT: 04008100 24498020 10040092 80922409`; per-frame
+   OUT0: f0 `0x85108100`, f1 `0x82108100`, f2/f3 `0x04008100`. The
+   stale `c8f4_old_patched` stream (`04808100 8410c221 …`) was the
+   295-flip image where the 0x9ad0 packet-start quirk still perturbed
+   the RQS entry stores.
+
+The roll is now replayed BYTE-EXACT in the mirror:
+`replay::tests::roll_replay_enc_out_exact` (the 16-byte steady-state
+packet: reserved + 0x81 + Begain + 6B drive#1 + park + 5B drive#2 +
+0x80 marker) and `roll_replay_f0_single_move` (f0's 9-byte packet) run
+the captured states through the mirrored `framer_wr2pkt` +
+`park_pending_acc`. Remaining for the full session: the park's vendor
+writer, the carry-chain source (the Begain in-flight state per frame),
+and the current-image drive-input fixtures.
+
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 
 - **RunQuantStrategy entry (0x9ad0-0x9adc)**: the packet computes
