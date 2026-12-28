@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Round 18: the Wr2Pkt per-call state trace — the ENC_OUT roll input.
+
+Round 15z localized the payload→ENC_OUT mapping as a DOUBLE-BUFFER
+roll: the payload appears twice in ENC_OUT with a 1-byte shift
+(enc[4..12] = data[2..9]+data[0], enc[12..20] = data[1..9]). The
+missing instrument (15u/15z) is the MID-CALL state: the framer and
+composer descriptor/handle words AT EACH `AxFramerWr2Pkt` (0x6cec)
+call — the post-frame dumps (c4_probe) cannot see the move inputs.
+
+This probe boots the healthy c=8 encode driver (c4_probe's body,
+NFRAMES frames) under the gdbstub, sets a Z0 execute breakpoint at
+0x6cec, and at every hit logs:
+
+  * r0 (framer) / r1 (composer) / r31 (return address — attributes the
+    hit to the 0x45b0 packet chain vs the 0x4790 Loop B chain),
+  * the framer descriptor (framer+0xc: base/ro/wo/x) and the framer
+    bit-buffer handle (framer+0x28: word0/bitoff/acc/bitpos/read/
+    write/spare),
+  * the composer descriptor (C+0x2264) and handle (C+0x2280),
+  * the frame inputs h29c8 [C+0x29c8], type [C+0x12b4], the Wr2Pkt
+    packet-path gate c29fc [C+0x29fc] and the framer gate framer[2],
+  * the data region head (0x473c0) and the ENC_OUT head (0x5e000).
+
+With the return addresses + descriptor offsets per hit, the mirrored
+`framer_wr2pkt` / `buf_move_with_limit` can be replayed against the
+captured inputs and the ENC_OUT evolution diffed against the capture
+(`.scratch/c8f4_old_patched.log` OUT stream).
+
+Usage:  wr2pkt_probe.py [MAX_STOPS]
+Env:    APTX3_SO, LLVM_BIN, QEMU_HEXAGON, WP_DEADLINE (default 300s),
+        C4_NFRAMES (default 4), the healthy c=8 knob set.
+"""
+import importlib.util
+import os
+import random
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+# c4_probe's import clobbers sys.argv — capture our args first.
+_ARGV = list(sys.argv)
+
+# The healthy c=8 config (the c8f4/c8p16c contract) — set BEFORE the
+# c4_probe import (it reads the knobs at import time).
+for k, v in [("C4_INIT6", "1"), ("C4_PRESETCFG", "1"), ("C4_S34", "1"),
+             ("C4_POOL", "85"), ("C4_R23", "1"), ("C4_PROFILE", "7"),
+             ("C4_COMP", "8"), ("C4_COMP2", "51"), ("C4_IOPT", "1"),
+             ("C4_NFRAMES", "4"), ("C4_SETBUF", "1"), ("C4_RESTORE", "1"),
+             ("C4_SLEEP", "30")]:
+    os.environ.setdefault(k, v)
+os.environ.setdefault("APTX3_SO",
+                      "/Volumes/Lenovo/Developer/open-firmware/research/"
+                      "qualcomm/openaptx8/qdsp6/libaptXAdaptiveEnc3.so")
+
+spec = importlib.util.spec_from_file_location(
+    "op", os.path.join(HERE, "oracle_probe.py"))
+op = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(op)
+import c4_probe  # noqa: E402
+
+SO = c4_probe.SO
+WR2PKT = 0x6CEC  # AxFramerWr2Pkt entry
+
+# Workspace anchors (the deterministic probe layout — the same absolute
+# addresses the c8f4/c8p16c captures use).
+WS_STATE = op.WS_STATE
+C = WS_STATE + 0x8E8          # the composer (0x448e8 in the captures)
+FRAMER = WS_STATE + 0x3310    # the framer struct (0x47310)
+DATA = 0x473C0                # the composer data buffer
+ENC_OUT = op.ENC_OUT          # the output buffer (0x5e000)
+
+
+def cksum(data):
+    return f"{sum(data) & 0xff:02x}".encode()
+
+
+def pkt(payload):
+    return b"$" + payload + b"#" + cksum(payload)
+
+
+def rd_ack(s, timeout=10.0):
+    s.settimeout(timeout)
+    buf = b""
+    while not buf.endswith(b"#") or len(buf) < 3:
+        try:
+            chunk = s.recv(1)
+        except socket.timeout:
+            return buf
+        if not chunk:
+            break
+        buf += chunk
+        if buf.startswith(b"$"):
+            h = buf.rfind(b"#")
+            if h >= 0 and len(buf) == h + 3:
+                break
+    return buf
+
+
+def main():
+    global WR2PKT
+    max_stops = int(_ARGV[1]) if len(_ARGV) > 1 else 16
+    if len(_ARGV) > 2:
+        # An alternate breakpoint address (e.g. 0xb390 = the GRice_C10
+        # drive entry — the per-drive state trace).
+        WR2PKT = int(_ARGV[2], 16)
+    body = c4_probe.build_body()
+    driver = op.build_driver(body)
+    image = op.build_image(SO)
+    port = random.randint(20000, 40000)
+    with tempfile.TemporaryDirectory() as td:
+        sp = os.path.join(td, "d.s")
+        oo = os.path.join(td, "d.o")
+        dp = os.path.join(td, "d.bin")
+        ip = os.path.join(td, "i.bin")
+        open(sp, "w").write(driver)
+        op.sh([op._tool("llvm-mc"), "-triple=hexagon", "-filetype=obj",
+               sp, "-o", oo])
+        op.sh([op._tool("llvm-objcopy"), "-O", "binary", oo, dp])
+        flat = op.merge_image_driver(image, dp)
+        open(ip, "wb").write(flat)
+        proc = subprocess.Popen(
+            [op.QEMU, "-machine", "virt",
+             "-device", f"loader,file={ip},addr=0x0",
+             "-display", "none", "-S", "-gdb", f"tcp::{port}"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        s = None
+        for _ in range(20):
+            time.sleep(0.5)
+            try:
+                s = socket.create_connection(("127.0.0.1", port), timeout=5)
+                break
+            except OSError:
+                continue
+        if s is None:
+            print("GUARD: no gdbstub connection")
+            proc.kill()
+            return
+        try:
+            run(s, proc, max_stops)
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
+def run(s, proc, max_stops):
+    DEADLINE = time.time() + float(os.environ.get("WP_DEADLINE", "300"))
+
+    def hard_abort(why):
+        print(f"GUARD: {why}")
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        sys.stdout.flush()
+        os._exit(3)
+
+    r = rd_ack(s, 5)
+    print(f"hello: {r[:20]!r}")
+    ack = rd_ack(s, 5) if r[:1] == b"+" else b""
+    s.sendall(pkt(f"Z0,{WR2PKT:x},4".encode()))
+    r = rd_ack(s, 5)
+    print(f"Z0 reply on {WR2PKT:#x}: {r[:20]!r}")
+    if r[:1] in (b"", b"-"):
+        print("breakpoint rejected — aborting")
+        return
+
+    def recv_pkt(timeout=20):
+        t0 = time.time()
+        buf = b""
+        while time.time() - t0 < timeout and time.time() < DEADLINE:
+            try:
+                s.settimeout(max(0.5, min(timeout - (time.time() - t0), 5.0)))
+                chunk = s.recv(65536)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > (1 << 22):
+                hard_abort("recv >4MB")
+            i = buf.find(b"$")
+            if i >= 0:
+                h = buf.find(b"#", i)
+                if h >= 0 and len(buf) >= h + 3:
+                    return buf[i:h + 3]
+        return buf
+
+    def bswap32(v):
+        return (((v & 0xFF) << 24) | ((v & 0xFF00) << 8) |
+                ((v >> 8) & 0xFF00) | ((v >> 24) & 0xFF))
+
+    def memread(addr, length):
+        s.sendall(pkt(f"m{addr:x},{length:x}".encode()))
+        r = recv_pkt(10)
+        try:
+            body_ = r[1:r.rfind(b"#")]
+            if b"," in body_:
+                bs = [int(x, 16) for x in body_.split(b",") if x]
+            else:
+                bs = list(bytes.fromhex(body_.decode()))
+        except (ValueError, IndexError):
+            return None
+        return [bs[i] | bs[i + 1] << 8 | bs[i + 2] << 16 |
+                bs[i + 3] << 24 for i in range(0, len(bs) - 3, 4)]
+
+    def regs():
+        s.sendall(pkt(b"g"))
+        g = recv_pkt(10)
+        idx = g.rfind(b"$")
+        end = g.find(b"#", idx)
+        payload = g[idx + 1:end] if idx >= 0 and end > idx else b""
+        try:
+            hexs = payload.decode()
+        except UnicodeDecodeError:
+            hexs = ""
+        raw = [int(hexs[j:j + 8], 16) for j in range(0, len(hexs) - 7, 8)]
+        return [bswap32(x) for x in raw]
+
+    def words_hex(ws, n):
+        return " ".join(f"{(w & 0xffffffff):08x}" for w in (ws or [])[:n])
+
+    stops = 0
+    for _ in range(max_stops + 5):
+        if time.time() >= DEADLINE:
+            hard_abort("main-loop deadline")
+        s.sendall(pkt(b"c"))
+        reply = recv_pkt(20)
+        if not reply or reply[:1] not in (b"+", b"$"):
+            print("no stop — the run finished / breakpoint never re-fired")
+            break
+        # drain the stop reply's ack if present
+        w = regs()
+        pc = w[41] if len(w) > 41 else 0
+        r0 = w[0] if w else 0
+        r1 = w[1] if len(w) > 1 else 0
+        r31 = w[31] if len(w) > 31 else 0
+        stops += 1
+        print(f"== hit #{stops}: pc={pc:#x} r31={r31 & 0xffffffff:#x} "
+              f"r0={r0 & 0xffffffff:#x} r1={r1 & 0xffffffff:#x}")
+        # framer desc (framer+0xc) + handle (framer+0x28)
+        fd = memread(FRAMER + 0xC, 16)
+        fh = memread(FRAMER + 0x28, 32)
+        print(f"   framer desc: {words_hex(fd, 4)}")
+        print(f"   framer hnd : {words_hex(fh, 8)}")
+        # composer desc (C+0x2264) + handle (C+0x2280)
+        cd = memread(C + 0x2264, 16)
+        ch = memread(C + 0x2280, 32)
+        print(f"   comp   desc: {words_hex(cd, 4)}")
+        print(f"   comp   hnd : {words_hex(ch, 8)}")
+        # frame inputs: h29c8, type byte, c29fc gate, framer gate
+        extra = memread(C + 0x29C8, 4) + memread(C + 0x12B4, 4) + \
+            memread(C + 0x29FC, 4) + memread(FRAMER + 2, 4)
+        print(f"   h29c8={extra[0] & 0xffffffff if extra else -1:#x} "
+              f"type={extra[1] & 0xff if len(extra) > 1 else -1:#x} "
+              f"c29fc={extra[2] & 0xff if len(extra) > 2 else -1:#x} "
+              f"gate={extra[3] & 0xff if len(extra) > 3 else -1:#x}")
+        # data region head + ENC_OUT head
+        dat = memread(DATA, 16)
+        enc = memread(ENC_OUT, 32)
+        print(f"   data: {words_hex(dat, 4)}")
+        print(f"   enc : {words_hex(enc, 8)}")
+        sys.stdout.flush()
+        if stops >= max_stops:
+            break
+        # the skip dance: remove, step past the entry, re-add
+        s.sendall(pkt(f"z0,{WR2PKT:x},4".encode()))
+        recv_pkt(5)
+        s.sendall(pkt(b"s"))
+        recv_pkt(10)
+        s.sendall(pkt(f"Z0,{WR2PKT:x},4".encode()))
+        recv_pkt(5)
+
+    # final state: ENC_OUT + the per-frame field blocks (OUT0/B.wp/
+    # data0 per frame at R+0x40+i*0x30) — the same words c4_probe
+    # prints, for correlating the hit sequence with the frames.
+    print(f"total hits: {stops}")
+    enc = memread(ENC_OUT, 32)
+    print(f"FINAL enc : {words_hex(enc, 8)}")
+    R = c4_probe.R
+    for i in range(c4_probe.NFRAMES):
+        f = memread(R + 0x40 + i * 0x30, 48)
+        if f:
+            # +0x08 A.wp +0x0c data0 +0x10 OUT0 +0x14 B.wp
+            print(f"FINAL f{i}: data0={(f[3] or 0) & 0xffffffff:08x} "
+                  f"OUT0={(f[4] or 0) & 0xffffffff:08x} "
+                  f"B.wp={(f[5] or 0) & 0xffffffff:08x} "
+                  f"c2264={(f[10] or 0) & 0xffffffff:08x}")
+
+
+if __name__ == "__main__":
+    main()

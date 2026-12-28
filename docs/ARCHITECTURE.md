@@ -1303,13 +1303,46 @@ exactly the mirror's post-drive state — and `handle[0xd] = 0` at
 every stop (the GRiceWrite k source is the EntropySearch output
 buffer's per-block k, not the handle byte).
 
-Still caller-driven (the ENC_OUT roll frontier, round 15z): the
-per-frame Begain carry transfer onto the composer handle and the
-bufA/bufB → ENC_OUT double-buffer roll. The payload appears TWICE
-in ENC_OUT with a 1-byte shift (enc[4..12] = data[2..9]+data[0],
-enc[12..20] = data[1..9]); reproducing the two copies needs the
-Wr2Pkt `buf_move` per-front sequence with the real descriptor
-offsets — the next probe target.
+**The ENC_OUT roll DECODED (round 18 — `wr2pkt_probe.py`, the Z0
+breakpoint at the `AxFramerWr2Pkt` entry 0x6cec over the healthy
+4-frame run):** the payload's "two shifted copies" (round 15z) are
+NOT a bufA/bufB roll — they are the TWO `Wr2Pkt` calls per frame:
+the main packet chain (return address 0x45bc) and the Loop B second
+call (0x479c). Both take the bookkeeping path (gate=1, c29fc=1), and
+each performs the unconditional `buf_move` of the composer pending
+window `[ro..wo]` into the framer buffer at the framer write cursor:
+
+```text
+per frame (steady state):
+  Begain      framer wo → 3 (reserved enc[0] + header drain enc[1..3])
+  drive#1     comp desc wo → 6 (6 payload bytes at data[0..6])
+  Wr2Pkt#1    comp[0..6] → framer[3..9]   (wo 3→9)
+  drive#2     +3 bits only (no drain) — see the open question below
+  Wr2Pkt#2    comp[0..6] → framer[9..15]  (wo 9→15)
+  finalize    WrPadding: enc[1] = 0x81, marker enc[15] = 0x80
+```
+
+So the final 16-byte packet = `[00 reserved] [81 padding header]
+[00] [drive#1 payload ×6] [drive#2 payload ×6] [80 marker]`. The
+two copies differ because the data region is rewritten between the
+two moves — and THAT is the open question: drive#2's handle writes
+only 3 bits (acc 0→0x40, bitpos 7→4, no drain, write stays +6), yet
+`data[0..4]` changes `04 20 80 49` → `00 04 10 09` between the two
+Wr2Pkt hits. The 0xb390 (GRice_C10 entry) breakpoint run pins whether
+the rewrite lands before drive#2 (OnChunkComplete/PacketTail/
+WrOLAHdr/BPA) or inside it.
+
+The run also refreshes the reference stream: the 294-flip
+hardware-accurate image (0x9AD0 unflipped) produces
+`OUT: 04008100 24498020 10040092 80922409` — the stale
+`c8f4_old_patched` stream (`04808100 8410c221 …`) was captured on
+the 295-flip image where the 0x9ad0 packet-start quirk still
+perturbed the RQS entry stores. Per-frame OUT0: f0 `0x85108100`,
+f1 `0x82108100`, f2/f3 `0x04008100`.
+
+Still caller-driven: the per-frame Begain carry transfer onto the
+composer handle (the framer in-flight carry `{acc, bitpos}` —
+caseG3's seed) is not yet wired into the session.
 
 ## 6. Repo layout
 

@@ -115,21 +115,35 @@
 //!   (`buf[8..12] = write − *buf`). Byte-exact against six vendor
 //!   fixtures under qemu (`tools/validate_gricec10drive`). FT 0x11
 //!   (WriterBitAllocation) deferred.
+//! - Quantise strategy handlers for the target Lossless mask (`0x1c0` →
+//!   strategies 6/7/8): `axBlock_TRUK`, `axBlock_TRUK_Fix` (+
+//!   `find_best_predictor*`) and `axBlock_TRUK_LPC`, each QEMU-vector
+//!   verified, and WIRED into the RQS dispatch — when the caller
+//!   supplies the real composer/work-buffer memories
+//!   (`QuantRefs::c_mem` / `wb_mem`) the handlers run in the vendor's
+//!   order; without them the orchestration stays ledger-only
+//!   (synthetic fixtures).
+//! - Session layer (`session::LosslessSession`): the cross-frame
+//!   chaining state of the Lossless route — the per-drive
+//!   `[C+0x2a10] += u1−u4` / `[C+0x2a18] += count&~1` accumulator
+//!   chain replayed against the round-16f watchpoint ledger and the
+//!   c8p16c per-frame handle captures (f0: 1 drive → 0x40/0x8; f1:
+//!   2 drives → 0xc0/0x18).
 //!
 //! Still open (tracked as gaps in `docs/ARCHITECTURE.md` §5): the
-//! `AxCompressorProcess` upstream orchestration, the band front-end
-//! strategies
-//! (`axBlock_R3_LPC` / `axBlock_R3_FIX` / `AxCompressorProcess` — the
-//! `AxBlockR3Q` core they share is mirrored), the Rice escape
-//! *decoder* side, packet framing (the `AxFramerBegain` long paths —
-//! `BufMoveWithLimit` / `BitBufferMove` mirrors — and the remaining
-//! packet framers; the run-length padding writer and the short-form
-//! frame opener are mirrored), the `getQTableVal` shift-0 branch, and
-//! the unused exports
-//! `AxR3CalDeltaLog` / `AxR3CalDelta` / `AxWritePadding`. (`AxHist_calK`
-//! / `AxHist_GolombRiceCalKCost` are dead code — no callers;
-//! `AxWritePadding` is dead too — `AxFramerWrPadding` inlines the
-//! padding.)
+//! remaining band front-end strategies (`axBlock_R3_FIX` /
+//! `axBlock_R3_LPC` / the LPC chain helpers — masks other than the
+//! target `0x1c0`), the ENC_OUT payload roll (the per-frame
+//! double `AxFramerWr2Pkt` move sequence — the Wr2Pkt-entry trace
+//! `tools/qemu-oracle/wr2pkt_probe.py` has the move geometry; the
+//! drive#2 data-rewrite writer is the open question), the Rice escape
+//! *decoder* side, packet framing (the `AxFramerBegain` long paths and
+//! the remaining packet framers; the run-length padding writer and the
+//! short-form frame opener are mirrored), the `getQTableVal` shift-0
+//! branch, and the unused exports `AxR3CalDeltaLog` / `AxR3CalDelta` /
+//! `AxWritePadding`. (`AxHist_calK` / `AxHist_GolombRiceCalKCost` are
+//! dead code — no callers; `AxWritePadding` is dead too —
+//! `AxFramerWrPadding` inlines the padding.)
 
 #![no_std]
 #![forbid(unsafe_code)]
