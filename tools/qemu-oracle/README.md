@@ -4125,6 +4125,29 @@ the vendor's bitpos trajectory and the handle[0xd] value at GW time.
 That settles whether the vendor enters GW at bp=0 (and how the acc is
 full there) or bp=3 with r19=3.
 
+## Corrections to the round-12/15 notes (hardware-semantics round)
+
+- **RunQuantStrategy entry (0x9ad0-0x9adc)**: the packet computes
+  `r2 = strategy−1` and then stores plain `r2` twice; hardware
+  packet-start reads see the stale `r2 = 0` from 0x9acc, so the entry
+  writes **0** into both `ws[0x2034]` and `ws[0x2038]`. The earlier
+  "strategy−1" readback was caused by the 0x9ad0 bit15 flip splitting
+  the vendor packet; 0x9ad0 is now in `QEMU_SAME_PACKET_UNFLIPS` and
+  the unflipped QEMU run confirms 0/0.
+- **Jump table base is 0xf1f0** (not 0xf1f8): 9b28 `r3 = add(pc,
+  ##0x56c8)` with the packet PC 0x9b28 lands at 0xf1f0; the 9 entries
+  map 1/2 → R3_FIX v1/v2, 3 → R3_LPC escape, 4/5 → LPC chain A, 6 →
+  TRUK, 7 → TRUK_Fix, 8 → TRUK_LPC, 9 → LPC chain B (0/≥10 take the
+  0x9cc4 escape via `cmp.gtu(strategy−1, 8)`).
+- **Jump-packet stores execute**: 9d18 (strategy 6), 9d3c (strategy 7)
+  and 9d6c (strategy 8, `ws[0x2034] = 1<<band`) are non-branch slots
+  of their jump packets, so hardware and QEMU both execute them.
+  Verified at the 0x9ea0 exit: strategies 6/7/8 all leave
+  `ws[+4] = 1`; strategy 8 additionally leaves `ws[0x2034] = 1<<band`.
+- **Strategies 3 and 8**: 0x9cc4/0x9d40 copy 0x50 bytes from the
+  per-band record (`C+band·0xd4+0x1b10`) to `ws+0x26e4` and call
+  `axBlock_R3_LPC` / `axBlock_TRUK_LPC`.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

@@ -251,6 +251,10 @@ QEMU_JUMP_PACKET_UNFLIPS = frozenset((
 # dereferences — silent corruption, not an immediate crash). Fix: leave
 # these 8 at the vendor encoding.
 QEMU_SAME_PACKET_UNFLIPS = frozenset((
+    0x9AD0,   # RunQuantStrategy+0x50: [r2=add(r21,#-1); store r2; store r2]
+              # in one vendor packet — the plain stores must see stale r2=0
+              # (hardware packet-start); flipping splits the packet and stores
+              # strategy-1 instead (verified with QEMU: unflipped gives 0/0).
     0x3E0C,   # Flush+0xc:    save r19:18/r21:20 reads r18 (slot0 r18=add(r16,#0x8e8))
     0x6F3C,   # Begain+0xc:   save reads r18 (slot0 r18=r2)
     0x97A4,   # +0x97a0 fn:   save reads r20 (slot0 r20=r4)

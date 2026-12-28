@@ -1133,14 +1133,38 @@ round). Field offsets are composer-relative.
 
 **`AxCompressor_RunQuantStrategy` (0x9a80)** — strategy dispatcher:
 `memcpy` a 0x698-byte template into ws+0x2030 (the per-strategy cost
-struct); `ws[0x2034] = ws[0x2038] = strategy−1`; band record pointer
-`C+0x1b10+0xd4·band`; ws field resets (+0x4.+0x24); strategy > 9 →
-0x9cc4; jump table (rodata) → handler tail-jumps to `axBlock_R3_LPC`
-(0x9cfc→handler), `axBlock_TRUK` (0x9d08), `axBlock_TRUK_Fix`
-(0x9d34). Handler 0 (0x9b40) stages the LPC autocorrelation
-descriptor on the stack (base = workbuf+0x4f38, count, stride) and
-calls `AxAutoCorrelationShift` — the 0xa500 fault region documented
-in §5.3 (the STATE_ARTIFACT_WORKAROUNDS patch site).
+struct); the 9ad0-9adc packet computes `r2 = strategy−1` and stores
+plain `r2` twice, so hardware packet-start semantics store the stale
+`r2 = 0` into `ws[0x2034]` and `ws[0x2038]` (verified with QEMU after
+unflipping 0x9ad0); band record pointer `C+0x1b10+0xd4·band`; ws
+field resets (+0x4..+0x24); strategy > 9 → 0x9cc4; dispatch table
+base **0xf1f0** (`0x9b28`: `pc + 0x56c8`, indexed by `strategy−1`).
+Targets:
+- 1 → 0x9c74 `axBlock_R3_FIX` variant 1;
+- 2 → 0x9c9c `axBlock_R3_FIX` variant 2;
+- 3 (and 0/≥10 via `cmp.gtu(strategy−1, 8)`) → 0x9cc4:
+  `ws[0x2034] = 1<<band` (`.new`), 0x50-byte record copy to
+  `ws+0x26e4`, `axBlock_R3_LPC`;
+- 4, 5 → 0x9b40 LPC chain A: the 9b48 packet stores stale
+  `r2 = 1<<band` into `ws[0x2034]`; stages the LPC autocorrelation
+  descriptor on the stack (base = workbuf+0x4f38, count, stride) and
+  runs `AxAutoCorrelationShift` → `AxLpcComputeAutocorrelation_32bFixPt`
+  (the 0xa500 fault region documented in §5.3) →
+  `AxLpcComputeLpCoefficients_32bFixPt` → shift loop (strategy 5
+  skips the loop at 9c04) → `axBlock_R3_LPC`;
+- 6 → 0x9d08 `axBlock_TRUK`; the jump packet 9d14-9d18 stores
+  `ws[+4] = 1`;
+- 7 → 0x9d1c `axBlock_TRUK_Fix`; the jump packet 9d38-9d3c stores
+  `ws[+4] = 1`;
+- 8 → 0x9d40: 0x50-byte record copy to `ws+0x26e4` +
+  `axBlock_TRUK_LPC`, then `ws[+4] = 1` and the jump packet
+  9d68-9d6c stores `ws[0x2034] = 1<<band`;
+- 9 → 0x9d70 LPC chain B: stale store `ws[0x2034] = 1<<band`;
+  chain → `axBlock_TRUK_LPC`.
+The jump-packet stores on 6/7/8 execute on hardware and in QEMU (a
+jump packet's non-branch slots execute in parallel with the jump);
+QEMU verified post-exit `ws[+4] = 1` on all three and
+`ws[0x2034] = 1<<band` on strategy 8.
 
 **Gap status**: the Process outer path, the C08Run reset/skip paths
 and the cascade/commit structure are fully decoded above AND mirrored
@@ -1163,21 +1187,22 @@ offsets pinned this round (ws+0x14 cost, +0x24 valid,
 +0x26c8.d0 outputs, +0x4f30 toggle, +0x4f38 LPC base) are the
 mirror's field map.
 
-**Round 12 update** — the RunQuantStrategy strategy map (jump table
-0xf1f8, 7 entries, targets = handler+8 via the dispatch packet's
-always-executing post-jump slots): 1 → escape → axBlock_R3_LPC; 2/3 →
-LPC chain (AutoCorrelationShift → CWBuf scale loop →
-LpcComputeAutocorrelation_32bFixPt [the 0xa500 region] →
-LpCoefficients_32bFixPt → coefficient low-bit clearing →
-axBlock_R3_LPC); 4 → ws[4]=1 + return; 5 → axBlock_TRUK_Fix; 6 →
-axBlock_TRUK_LPC (+ post-slot ws[0x2034] = 1<<band); 7 → LPC chain →
-axBlock_TRUK_LPC; 8 → table[7] = 0 → jumpr 0xf1f8 (anomaly: entered
-per stratB, survived under QEMU — open). The oracle c=8 config's live
-quantize state: bands=1, N=8, TYPE[0]=6, mask=0x1c0 (strategies 6/7/8
-armed), w22dc=0, cnt21b4=7, commit toggle 0 — the full readout in
-`tools/qemu-oracle/README.md` round 12. The record fields corroborate
-the round-10 decode (init triples + the quantize epilogue's
-ws[0x26c8]/cc/d0 → rec+0x60/64/68).
+**Round 12 update (corrected)** — the RunQuantStrategy strategy map
+is the 9-entry table at **0xf1f0** (round 12 misread the base as
+0xf1f8 and the post-jump slots): 1/2 → `axBlock_R3_FIX` variants 1/2;
+3 (and 0/≥10) → escape body 0x9cc4 → `axBlock_R3_LPC`; 4/5 → LPC
+chain A → `axBlock_R3_LPC`; 6 → `axBlock_TRUK`; 7 →
+`axBlock_TRUK_Fix`; 8 → record copy + `axBlock_TRUK_LPC`; 9 → LPC
+chain B → `axBlock_TRUK_LPC`. The entry stores 0 into
+ws[0x2034]/ws[0x2038] on hardware, and the jump-packet stores
+(`ws[+4] = 1` for 6/7/8, `ws[0x2034] = 1<<band` for 8) do land.
+The oracle c=8 config's live quantize state: bands=1, N=8, TYPE[0]=6,
+mask=0x1c0 (strategies 6/7/8 armed), w22dc=0, cnt21b4=7, commit
+toggle 0 — the full readout in `tools/qemu-oracle/README.md` round 12.
+The record fields corroborate the round-10 decode (init triples + the
+quantize epilogue's ws[0x26c8]/cc/d0 → rec+0x60/64/68). With mask
+0x1c0 the only handlers exercised are TRUK, TRUK_Fix and TRUK_LPC,
+all of which are mirrored in `truk.rs` / `trukfix.rs` / `truklpc.rs`.
 
 Next: the quantize-path mirror against a TYPE>0 fixture reproducing
 that state (the LPC-chain static packet mapping is opaque — the

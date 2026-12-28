@@ -45,13 +45,15 @@
 //!   decoded → [`ProcessError::AdaptivePathUnsupported`].
 //! * The tail's `[0x12b5] != 0` branch reaches the AxPrint2Report
 //!   debug path (c630-c66c) → [`ProcessError::PrintPathUnsupported`].
-//! * The quantize handler INTERNALS (axBlock_TRUK_Fix / TRUK_LPC /
-//!   the LPC chain / R3_LPC / the escape body / LPC-back) are not
-//!   decoded — the mirror records the calls ([`QuantOp`]) and applies
-//!   only the writes pinned by the X1/oracle witnesses (strategy 8's
-//!   `ws[0x2034] = 1<<band`). Strategy 9 (table[8] = garbage) and the
-//!   commit block's 0x2790-stride regions →
-//!   [`ProcessError::QuantizeUnsupported`].
+//! * The quantize handler internals are only partially wired: the
+//!   `axBlock_TRUK*` mirrors exist but the orchestration still records
+//!   the calls ([`QuantOp`]) and applies only the RQS-level writes
+//!   pinned by the disassembly/QEMU witnesses (the entry zeros, the
+//!   strategy 3/4/5/8/9 `ws[0x2034] = 1<<band`, the jump-packet
+//!   `ws[+4] = 1` on strategies 6/7/8, and the 0x50-byte descriptor
+//!   copy for strategies 3/8). R3_FIX / R3_LPC / the LPC chain and the
+//!   commit block's 0x2790-stride regions remain
+//!   [`ProcessError::QuantizeUnsupported`]-adjacent gaps.
 //! * `cwbuf` and `skip_clear` are separate slices in the mirror but
 //!   OVERLAP in vendor memory (the skip path's k=20·comp0 word can
 //!   land in the CWBuf region). With zero-filled fixtures the overlap
@@ -93,14 +95,30 @@ use crate::composer::{DriveError, GriceC10DriveInputs, GriceC10DriveReport, gric
 //   7. Epilogue (a2fc-a460) — see `quantize_band`.
 //
 //   RunQuantStrategy entry (0x9a80): memcpy(ws+0x2030, C+0x22d0,
-//   0x698) template; ws[0x2034] = ws[0x2038] = strategy−1; ws[+4/8/
-//   0x10/0x14/0x18/0x1c/0x20/0x24] = 0; ws[0x207c+band] = strategy;
-//   dispatch table 0xf1f8: 1→escape, 2/3→LPC chain, 4→bare return,
-//   5→TRUK_Fix, 6→TRUK_LPC, 7→LPC chain (+descriptor), 8→the table
-//   itself (anomaly; empirical net ws[0x2034] = 1<<band), 9→garbage
-//   (vendor crash). The handler INTERNALS are not decoded — the mirror
-//   records the call (QuantOp) and applies only the writes pinned by
-//   the X1/oracle witnesses.
+//   0x698) template; the 9ad0-9adc packet computes strategy−1 and
+//   writes plain r2 twice — hardware packet-start semantics give the
+//   stale r2 = 0, so ws[0x2034] = ws[0x2038] = 0; ws[+4/8/0x10/0x14/
+//   0x18/0x1c/0x20/0x24] = 0; ws[0x207c+band] = strategy.
+//   Dispatch table base 0xf1f0 (9b28: pc + 0x56c8), indexed by
+//   strategy−1; p0 = cmp.gtu(strategy−1, 8) sends strategy 0 and ≥10
+//   to the 0x9cc4 escape path:
+//     1 → 0x9c74 axBlock_R3_FIX variant 1
+//     2 → 0x9c9c axBlock_R3_FIX variant 2
+//     3 (and 0/≥10) → 0x9cc4: ws[0x2034] = 1<<band, 0x50-byte record
+//       copy to ws+0x26e4, axBlock_R3_LPC
+//     4,5 → 0x9b40 LPC chain A: ws[0x2034] = 1<<band (stale store),
+//       AxAutoCorrelationShift / AxLpcComputeAutocorrelation /
+//       AxLpcComputeLpCoefficients / shift loop → axBlock_R3_LPC
+//     6 → 0x9d08 axBlock_TRUK, jump packet stores ws[+4] = 1
+//     7 → 0x9d1c axBlock_TRUK_Fix, jump packet stores ws[+4] = 1
+//     8 → 0x9d40 0x50-byte record copy to ws+0x26e4 +
+//       axBlock_TRUK_LPC, ws[+4] = 1, jump packet stores
+//       ws[0x2034] = 1<<band
+//     9 → 0x9d70 LPC chain B: ws[0x2034] = 1<<band → axBlock_TRUK_LPC
+//   The handler internals are not fully wired into this orchestration —
+//   the mirror records the call (QuantOp) and applies the RQS-level
+//   writes listed above; the handler-specific ORs into ws[0x2038] and
+//   the record/export outputs arrive with the handler integration.
 //
 //   Process dispatch route (huff_gate == 0): C08Run call#1 (callr
 //   [C+0x2a08], modelled as C08Run) → tail c540-c6a8 (mask = 0x1c0
@@ -124,6 +142,11 @@ pub const WS_STRATBYTE: usize = 0x207C; // byte, +band
 pub const WS_2684: usize = 0x2684;
 pub const WS_2688: usize = 0x2688; // 0x40-byte export source
 pub const WS_REC: usize = 0x26C8; // +0x26c8/cc/d0 triple, +0x26d4 0xbc block
+/// RQS 0x9cc4/0x9d40 descriptor copy destination (0x50 bytes from the
+/// per-band record).
+pub const WS_REC_COPY: usize = 0x26E4;
+/// Descriptor copy length in words (0x50 / 4).
+pub const REC_COPY_WORDS: usize = 0x50 / 4;
 /// Per-band record block (epilogue memcpy) length.
 pub const REC_BLOCK: usize = 0xBC;
 
@@ -136,28 +159,36 @@ pub enum WsSlot {
     B,
 }
 
-/// A recorded handler invocation. The handler internals (axBlock_
-/// TRUK_Fix / TRUK_LPC / the LPC chain / axBlock_R3_LPC / the escape
-/// body / axComputeLpCoefficientsBack) are NOT decoded — the mirror
-/// records the call; only the writes pinned by the X1/oracle
-/// witnesses are applied (strategy 8's [ws+0x2034] = 1<<band).
+/// A recorded handler invocation. The orchestration still records the
+/// handler call rather than driving the full handler bodies (the
+/// `axBlock_TRUK*` mirrors exist; R3_FIX / R3_LPC / the LPC chain are
+/// pending); the RQS-level writes pinned by disassembly and QEMU are
+/// applied directly in [`run_quant_strategy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuantOp {
-    /// Strategy 4 (0x9d10): bare return.
-    Trivial { ws: WsSlot, band: i32 },
-    /// Strategy 1 (0x9ccc): escape → axBlock_R3_LPC.
-    Escape { ws: WsSlot, band: i32 },
-    /// Strategies 2/3 (0x9b48) / 7 (0x9d78): the LPC chain →
-    /// axBlock_R3_LPC / axBlock_TRUK_LPC.
-    LpcChain { ws: WsSlot, band: i32 },
-    /// Strategy 5 (0x9d24): axBlock_TRUK_Fix.
+    /// Strategy 1 (0x9c74): axBlock_R3_FIX variant 1.
+    R3FixV1 { ws: WsSlot, band: i32 },
+    /// Strategy 2 (0x9c9c): axBlock_R3_FIX variant 2.
+    R3FixV2 { ws: WsSlot, band: i32 },
+    /// Strategy 3 (and 0/≥10) (0x9cc4): 0x50-byte descriptor copy to
+    /// ws+0x26e4 + axBlock_R3_LPC. Also sets ws[0x2034] = 1<<band.
+    R3Lpc { ws: WsSlot, band: i32 },
+    /// Strategies 4/5 (0x9b40): LPC chain A → axBlock_R3_LPC. Also
+    /// sets ws[0x2034] = 1<<band.
+    LpcChainA { ws: WsSlot, band: i32 },
+    /// Strategy 6 (0x9d08): axBlock_TRUK; the jump packet stores
+    /// ws[+4] = 1.
+    Truk { ws: WsSlot, band: i32 },
+    /// Strategy 7 (0x9d1c): axBlock_TRUK_Fix; the jump packet stores
+    /// ws[+4] = 1.
     TrukFix { ws: WsSlot, band: i32 },
-    /// Strategy 6 (0x9d48): axBlock_TRUK_LPC (0x50-byte arg).
+    /// Strategy 8 (0x9d40): 0x50-byte descriptor copy to ws+0x26e4 +
+    /// axBlock_TRUK_LPC; ws[+4] = 1 and the jump packet stores
+    /// ws[0x2034] = 1<<band.
     TrukLpc { ws: WsSlot, band: i32 },
-    /// Strategy 8: table[7] = 0 → jumpr 0xf1f8 — the table region
-    /// executes as code (the round-12 anomaly). Empirical net effect
-    /// (X1 + oracle outB): ws[0x2034] = 1<<band.
-    TableAnomaly { ws: WsSlot, band: i32 },
+    /// Strategy 9 (0x9d70): LPC chain B → axBlock_TRUK_LPC. Also sets
+    /// ws[0x2034] = 1<<band.
+    LpcChainB { ws: WsSlot, band: i32 },
     /// The epilogue's axComputeLpCoefficientsBack(C, C, band,
     /// C+0x21b0, workbuf+0) call.
     LpcBack { band: i32, arg: i32 },
@@ -274,10 +305,9 @@ pub enum ProcessError {
     /// The post-C08Run dispatch would go to `Huff_TID0` — not mirrored.
     HuffTid0Unsupported,
     /// The quantize path needs state the caller did not provide (no
-    /// [`QuantRefs`]), a strategy the dispatch table maps to vendor
-    /// garbage (9), or a commit-block buffer region outside the wsA/
-    /// wsB slices (the 0x2790-stride commit regions — never exercised
-    /// by the X1/oracle fixtures, whose toggle reads 0).
+    /// [`QuantRefs`]), or a commit-block buffer region outside the
+    /// wsA/wsB slices (the 0x2790-stride commit regions — never
+    /// exercised by the X1/oracle fixtures, whose toggle reads 0).
     QuantizeUnsupported,
     /// The tail's [0x12b5] != 0 branch reaches the AxPrint2Report
     /// debug path (c630-c66c) — not decoded; the mirror stops there.
@@ -578,25 +608,54 @@ fn pick<'x>(slot: WsSlot, a: &'x mut [u8], b: &'x mut [u8]) -> &'x mut [u8] {
     }
 }
 
+/// The 9cc4/9d40 0x50-byte per-band record copy to ws+0x26e4.
+fn copy_record_to_ws(ws: &mut [u8], records: &[i32], band: i32) -> Result<(), ProcessError> {
+    if band < 0 {
+        return Err(ProcessError::RegionTooSmall);
+    }
+    let start = band as usize * REC_WORDS;
+    if records.len() < start + REC_COPY_WORDS || ws.len() < WS_REC_COPY + 0x50 {
+        return Err(ProcessError::RegionTooSmall);
+    }
+    for k in 0..REC_COPY_WORDS {
+        ws[WS_REC_COPY + 4 * k..WS_REC_COPY + 4 * k + 4]
+            .copy_from_slice(&records[start + k].to_le_bytes());
+    }
+    Ok(())
+}
+
+/// Shared read-only slices for the strategy dispatch.
+#[derive(Clone, Copy)]
+struct RqsData<'a> {
+    tmpl: &'a [u8],
+    records: &'a [i32],
+}
+
 /// Mirror of `AxCompressor_RunQuantStrategy` (0x9a80): the entry
-/// (template memcpy, entry fields, ws resets, strategy byte) + the
-/// dispatch (table 0xf1f8). The handler internals are not decoded —
-/// only the op is recorded, plus strategy 8's empirical net write
-/// (ws[0x2034] = 1<<band, pinned by X1 and the oracle outB).
+/// (template memcpy, hardware-stale entry stores, ws resets, strategy
+/// byte) + the dispatch (table base 0xf1f0, indexed by strategy−1).
+/// Handler internals are not wired here — the call is recorded as a
+/// [`QuantOp`] and the RQS-level packet writes are applied (entry
+/// zeros; strategy 3/4/5/8/9's ws[0x2034] = 1<<band; strategies 6/7/8's
+/// jump-packet ws[+4] = 1; the 0x50-byte record copy for 3/8).
 fn run_quant_strategy(
     strategy: i32,
     ws: &mut [u8],
     band: i32,
-    tmpl: &[u8],
     slot: WsSlot,
+    data: RqsData<'_>,
     ops: &mut [QuantOp],
     op_count: &mut usize,
 ) -> Result<(), ProcessError> {
+    let RqsData { tmpl, records } = data;
     // 9aac: memcpy(ws+0x2030, C+0x22d0, 0x698) — the template.
     ws[WS_TMPL_OFF..WS_TMPL_OFF + WS_TMPL_LEN].copy_from_slice(&tmpl[..WS_TMPL_LEN]);
-    // 9ad0-9adc: ws[0x2034] = ws[0x2038] = strategy−1 (BOTH).
-    w_set(ws, WS_STRAT, strategy - 1);
-    w_set(ws, WS_STRATM1, strategy - 1);
+    // 9ad0-9adc: the packet computes r2 = add(r21,#-1) and stores plain
+    // r2 twice (ws[0x2034] and ws[0x2038]). Hexagon packet-start reads
+    // see the stale r2 = 0 from 9acc, so hardware stores 0 in both
+    // fields regardless of strategy (QEMU-verified with 0x9ad0 unflipped).
+    w_set(ws, WS_STRAT, 0);
+    w_set(ws, WS_STRATM1, 0);
     // 9af8-9b24: the ws resets (+4/+8/+0x10/+0x14 cost/+0x18/+0x1c/
     // +0x20/+0x24 valid).
     for off in [WS_FLAG4, 0x8, 0x10, WS_COST, 0x18, 0x1c, 0x20, WS_VALID] {
@@ -604,32 +663,59 @@ fn run_quant_strategy(
     }
     // 9b08: memb(ws+0x2030+band+0x4c) = strategy → ws[0x207c+band].
     ws[WS_STRATBYTE + band as usize] = strategy as u8;
-    // Dispatch (the table's post-jump slots 9b40/9b44 carry 1<<band
-    // and the saved C — internal only).
+    let bit = 1i32.wrapping_shl((band as u32) & 31);
+    // Dispatch (table base 0xf1f0; p0 cmp.gtu(strategy−1, 8) sends
+    // strategy 0 / ≥10 to the 0x9cc4 escape path).
     let op = match strategy {
-        1 => QuantOp::Escape { ws: slot, band },
-        2 | 3 => QuantOp::LpcChain { ws: slot, band },
-        4 => QuantOp::Trivial { ws: slot, band },
-        5 => QuantOp::TrukFix { ws: slot, band },
+        1 => QuantOp::R3FixV1 { ws: slot, band },
+        2 => QuantOp::R3FixV2 { ws: slot, band },
+        3 => {
+            // 9cc4: explicit .new store ws[0x2034] = 1<<band, record
+            // copy, axBlock_R3_LPC.
+            w_set(ws, WS_STRAT, bit);
+            copy_record_to_ws(ws, records, band)?;
+            QuantOp::R3Lpc { ws: slot, band }
+        }
+        4 | 5 => {
+            // 9b40 LPC chain A: the 9b48 packet's stale r2 store puts
+            // 1<<band into ws[0x2034]; chain → axBlock_R3_LPC.
+            w_set(ws, WS_STRAT, bit);
+            QuantOp::LpcChainA { ws: slot, band }
+        }
         6 => {
-            // 9d64 (BEFORE the 9d68 jump — lands; the round-15
-            // Q_MASK=0x40 direct run shows ws[+4] = 1). The 9d6c
-            // post-jump slot (ws[0x2034] = 1<<band) is in the NEXT
-            // packet → dead (ws[0x2034] keeps the entry value —
-            // confirmed by the same run and by X1's wsA[0x2034] = 5).
+            // 9d08 axBlock_TRUK; the jump packet 9d14-9d18 stores
+            // ws[+4] = 1 (QEMU-verified: all packet instructions
+            // execute, including the jump-packet slot).
             w_set(ws, WS_FLAG4, 1);
+            QuantOp::Truk { ws: slot, band }
+        }
+        7 => {
+            // 9d1c axBlock_TRUK_Fix; the jump packet 9d38-9d3c stores
+            // ws[+4] = 1.
+            w_set(ws, WS_FLAG4, 1);
+            QuantOp::TrukFix { ws: slot, band }
+        }
+        8 => {
+            // 9d40: record copy, axBlock_TRUK_LPC, then 9d60-9d64
+            // ws[+4] = 1 and the jump packet 9d68-9d6c stores
+            // ws[0x2034] = 1<<band (r2 from 9d60).
+            copy_record_to_ws(ws, records, band)?;
+            w_set(ws, WS_FLAG4, 1);
+            w_set(ws, WS_STRAT, bit);
             QuantOp::TrukLpc { ws: slot, band }
         }
-        7 => QuantOp::LpcChain { ws: slot, band },
-        8 => {
-            // The anomaly: table[7] = 0 → jumpr 0xf1f8 — the table
-            // region executes as code. Empirical net effect (X1 +
-            // oracle outB): ws[0x2034] = 1<<band.
-            w_set(ws, WS_STRAT, 1 << band);
-            QuantOp::TableAnomaly { ws: slot, band }
+        9 => {
+            // 9d70 LPC chain B: stale store ws[0x2034] = 1<<band;
+            // chain → axBlock_TRUK_LPC.
+            w_set(ws, WS_STRAT, bit);
+            QuantOp::LpcChainB { ws: slot, band }
         }
-        // 9 → table[8] = 0x8000000 → jumpr 0x800f1f8 (vendor crash).
-        _ => return Err(ProcessError::QuantizeUnsupported),
+        // 0 or ≥10: p0 true → 0x9cc4 escape (same body as strategy 3).
+        _ => {
+            w_set(ws, WS_STRAT, bit);
+            copy_record_to_ws(ws, records, band)?;
+            QuantOp::R3Lpc { ws: slot, band }
+        }
     };
     if *op_count >= ops.len() {
         return Err(ProcessError::RegionTooSmall);
@@ -693,6 +779,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
     let wb_toggle: &mut i32 = wb_toggle;
     let ops: &mut [QuantOp] = ops;
     let op_count: &mut usize = op_count;
+    let records: &[i32] = inp.records;
     if ws_a.len() < WS_LEN
         || ws_b.len() < WS_LEN
         || tmpl.len() < WS_TMPL_LEN
@@ -746,7 +833,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
         // a240: RQS(first, stage[2]).
         let slot = resolve_slot(wb_stage[2], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
         let ws = pick(slot, ws_a, ws_b);
-        run_quant_strategy(first, ws, b, tmpl, slot, ops, op_count)?;
+        run_quant_strategy(first, ws, b, slot, RqsData { tmpl, records }, ops, op_count)?;
 
         // a248-a250: after the first call, r24 = (match+1) & 0xff —
         // the second loop starts at match+1 (the round-15 sweep: the
@@ -759,7 +846,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
                 let slot_b =
                     resolve_slot(wb_stage[3], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
                 let wsb = pick(slot_b, ws_a, ws_b);
-                run_quant_strategy(s, wsb, b, tmpl, slot_b, ops, op_count)?;
+                run_quant_strategy(s, wsb, b, slot_b, RqsData { tmpl, records }, ops, op_count)?;
                 // a278-a28c: the cost compare — stage[2][0x14] >gts
                 // stage[3][0x14] && stage[3][0x24] == 0 → commit.
                 let slot_a2 =
@@ -1087,7 +1174,7 @@ impl QuantBufs {
             d22f8: [0; 8],
             wb_stage: [0; 4],
             wb_toggle: 0,
-            ops: [QuantOp::Trivial {
+            ops: [QuantOp::Truk {
                 ws: WsSlot::A,
                 band: 0,
             }; 512],
@@ -1693,12 +1780,16 @@ mod tests {
     fn x1_quantize_dispatch() {
         // The X1 replica (tools/validate_gricec10drive, Q_DISPATCH=1):
         // bands=1, N=8, FT[0] = 0x10 (gate), mask in 0x10, dispatch
-        // route. Call#1: strategy 4 (Trivial) on wsA/wsB. Tail: mask →
-        // 0x1c0. Call#2: strategy 6 → wsA, 6/7/8 → wsB (8 = the table
-        // anomaly → ws[0x2034] = 1<<band). The final state must match
-        // the X1 readback: wsA {0x2034=5, 0x2038=5, 0x2054=0x10,
-        // 0x207c=6}, wsB {0x2034=1, 0x2038=7}, BandW=6, mask=0x1c0,
-        // consumed=16, d21b4=−1, d21d0=0xa, d22d4=5.
+        // route. Call#1: strategy 4 (LPC chain A) on wsA/wsB; it sets
+        // wsA[0x2034] = 1<<band, but C08Run call#2's prologue resets
+        // [C+0x22d4] = 0 (a0ac). Tail: mask → 0x1c0. Call#2:
+        // strategy 6 (TRUK) → wsA, 7 (TRUK_Fix) and 8 (TRUK_LPC) →
+        // wsB; the entry stores are 0 (hardware stale r2), strategies
+        // 6/7/8 set ws[+4] = 1, and strategy 8 sets wsB[0x2034] =
+        // 1<<band. Final: wsA {0x2034=0, 0x2038=0, 0x2054=0x10,
+        // 0x207c=6}, wsB {0x2034=1, 0x2038=0, 0x207c=8}, BandW=6,
+        // mask=0x1c0, consumed=16, d21b4=−1, d21d0=0xa, d22d4=0
+        // (the epilogue ORs wsA[0x2034] = 0 into the reset value).
         let mut b = fresh_bufs();
         b.reset_words[0] = 0x10; // FT[0] = the gate
         for x in b.reset_bytes.iter_mut() {
@@ -1790,26 +1881,29 @@ mod tests {
         assert_eq!(rep.consumed, 16, "two epilogues × 8");
         assert_eq!(d21b0, 8);
         assert_eq!(d21d0, 0xa);
-        assert_eq!(d22d4, 5, "[C+0x22d4] |= wsA[0x2034] = 5");
+        assert_eq!(d22d4, 0, "call#2 resets d22d4 then ORs wsA[0x2034]=0");
         assert_eq!(qb.mask, 0x1c0);
         assert_eq!(qb.d21b4, -1);
         assert_eq!(qb.bandw[0], 6, "BandW = the strategy byte");
         let wa = |off: usize| w_get(&qb.ws_a, off);
         let wb = |off: usize| w_get(&qb.ws_b, off);
-        assert_eq!(wa(WS_STRAT), 5);
-        assert_eq!(wa(WS_STRATM1), 5);
+        assert_eq!(wa(WS_FLAG4), 1, "strategy 6 jump-packet store");
+        assert_eq!(wa(WS_STRAT), 0, "entry zero survives TRUK");
+        assert_eq!(wa(WS_STRATM1), 0);
         assert_eq!(wa(WS_STRATBYTE), 6);
         assert_eq!(wa(0x2054), 0x10, "template FT[0]");
-        assert_eq!(wb(WS_STRAT), 1, "the strategy-8 anomaly");
-        assert_eq!(wb(WS_STRATM1), 7);
+        assert_eq!(wb(WS_FLAG4), 1, "strategy 8 ws[+4] = 1");
+        assert_eq!(wb(WS_STRAT), 1, "strategy 8 ws[0x2034] = 1<<band");
+        assert_eq!(wb(WS_STRATM1), 0);
+        assert_eq!(wb(WS_STRATBYTE), 8);
         assert_eq!(qb.ws_a[0], 0, "wsA[0] = ws_sel[0x10]");
-        // The op ledger (round-15 second-loop fix: the second loop
-        // starts at match+1 — the matched strategy does NOT re-run on
-        // wsB): call#1 {Trivial A, LpcBack}, call#2 {TrukLpc A,
-        // LpcChain B (s=7), TableAnomaly B (s=8), LpcBack}.
+        // The op ledger (the second loop starts at match+1 — the
+        // matched strategy does NOT re-run on wsB): call#1 {
+        // LpcChainA A, LpcBack}, call#2 {Truk A, TrukFix B (s=7),
+        // TrukLpc B (s=8), LpcBack}.
         assert_eq!(rep.quant_ops, 6);
         let want: [QuantOp; 6] = [
-            QuantOp::Trivial {
+            QuantOp::LpcChainA {
                 ws: WsSlot::A,
                 band: 0,
             },
@@ -1817,15 +1911,15 @@ mod tests {
                 band: 0,
                 arg: 0x21040,
             },
-            QuantOp::TrukLpc {
+            QuantOp::Truk {
                 ws: WsSlot::A,
                 band: 0,
             },
-            QuantOp::LpcChain {
+            QuantOp::TrukFix {
                 ws: WsSlot::B,
                 band: 0,
             },
-            QuantOp::TableAnomaly {
+            QuantOp::TrukLpc {
                 ws: WsSlot::B,
                 band: 0,
             },
