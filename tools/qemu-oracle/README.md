@@ -4224,12 +4224,26 @@ packet: reserved + 0x81 + Begain + 6B drive#1 + parked acc + 5B
 drive#2 + 0x80 marker) and `roll_replay_f0_single_move` (f0's 9-byte
 packet) run the captured states through the mirrored `framer_wr2pkt`
 + the bookkeeping sync + the `ola_header`-shaped 8-bit write (the park
-decomposition — no separate model function). Remaining for the full
-session: the current-image drive fixture verification (the re-captured
-inputs vs the mirror's 43-bit payload), the carry-chain source (the
-Begain in-flight state per frame), and the wo-sync invariant (desc wo
-= write−base at every Wr2Pkt entry — the drain-sync or the flush that
-establishes it is not yet pinned).
+decomposition — no separate model function).
+
+**The FULL FRAME now runs end-to-end through the mirror**:
+`session::tests::session_current_image_f2d1` / `..._f2d2` verify the
+re-captured 43-bit drive fixtures (the payload bytes + the exit handle
+state exact on the first run — the old-image caseG3's 64-bit shape does
+not carry over: m22d4/m22d8 5→0, the record block →zero, cnt_21b4
+8→7), and `session_full_frame_payload_to_enc` chains the whole
+steady-state frame — drive#1 → Wr2Pkt#1 → park → drive#2 → Wr2Pkt#2 →
+finalize — through the mirrored primitives and lands the vendor FINAL
+`04008100 24498020 10040092 80922409` byte-exact. The PointerUpdate
+delta word (buf[8..12]) is the one documented real-run discrepancy
+(zeros in the real runs on both images vs the mirror's
+`write − buf[0..4]`; it never enters the move window).
+
+Remaining for the full session: the Begain carry-chain source (the
+framer in-flight state per frame — {0x10,4} f0/f1, {0x4,2} f2/f3),
+the wo-sync invariant (desc wo = write−base at every Wr2Pkt entry —
+the drain-sync or the flush that establishes it is not yet pinned),
+and the f0/f1 transient-frame fixtures.
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 

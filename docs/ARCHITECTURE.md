@@ -1358,6 +1358,17 @@ packet) and `roll_replay_f0_single_move` (f0's 9-byte packet) run the
 captured states through the mirrored `framer_wr2pkt` + the
 bookkeeping sync + the `ola_header`-shaped 8-bit write.
 
+**The full frame runs end-to-end through the mirror**:
+`session::tests::session_current_image_f2d1` / `..._f2d2` verify the
+re-captured 43-bit drive fixtures (payload bytes + exit handle state
+exact on the first run), and `session_full_frame_payload_to_enc`
+chains the whole steady-state frame — drive#1 → Wr2Pkt#1 → park →
+drive#2 → Wr2Pkt#2 → finalize — through the mirrored primitives and
+lands the vendor FINAL `04008100 24498020 10040092 80922409`
+byte-exact. The PointerUpdate delta word (buf[8..12]) is the one
+documented real-run discrepancy (zeros in the real runs vs the
+mirror's `write − buf[0..4]`; it never enters the move window).
+
 The run also refreshes the reference stream: the 294-flip
 hardware-accurate image (0x9AD0 unflipped) produces
 `OUT: 04008100 24498020 10040092 80922409` — the stale

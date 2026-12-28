@@ -159,6 +159,7 @@ mod tests {
     use super::*;
     use crate::bitbuf::{BitBuffer, SrcDesc};
     use crate::composer::{GriceC10DriveInputs, grice_c10_drive};
+    use crate::framing::{framer_wr2pkt, ola_header};
     use crate::gricewrite::{GriceWriteInputs, RiceWrite};
     use crate::predictorinfo::{PredInfoInputs, PredInfoOp};
     use crate::process::REC_WORDS;
@@ -413,5 +414,321 @@ mod tests {
         assert_eq!(handle_a.acc, 0x00, "exit acc (capture)");
         assert_eq!(handle_a.bitpos, 7, "exit bitpos (capture)");
         assert_eq!(handle_a.write, DATA_BASE + 6, "exit write (capture)");
+    }
+
+    /// Round 18 — the f2 drive#2 fixture (the Loop B run): the
+    /// post-park handle seed (`.scratch/drive_entry2.log` hit#5) with
+    /// cnt_21b4=6. The drains land AFTER the parked byte (write=+1), so
+    /// the payload occupies buf[1..6]; the exit handle matches the
+    /// Wr2Pkt#2-entry capture.
+    #[test]
+    fn session_current_image_f2d2() {
+        const DATA_BASE: i32 = 0x473C0;
+
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let mut k_bytes = [0u8; 4];
+        let mut buf_a = [0u8; 64];
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        let src = [0x10i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let gates = [0x10i32, 0];
+        let strats = [6u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        let rec0 = [0i32; REC_WORDS];
+        let empty: &[i32] = &[];
+        let recs: [&[i32]; 2] = [&rec0[..], empty];
+        let chunk_table = [(0i32, 1i32); 49];
+        // The post-park handle seed (capture hit#5): {acc=0, bp=7,
+        // write=+1} — the drains start after the parked byte.
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 1,
+            x: 0xA38,
+        });
+        handle_a.acc = 0x00;
+        handle_a.bitpos = 7;
+        let mut inp = GriceC10DriveInputs {
+            ft: 0x10,
+            field: 0x10,
+            count: 8,
+            stride: 1,
+            src: &src,
+            folded: &mut folded,
+            sums: &mut sums,
+            k_bytes: &mut k_bytes,
+            handle_a: &mut handle_a,
+            buf_a: &mut buf_a,
+            chunk_table: &chunk_table,
+            pred: PredInfoInputs {
+                n_bands: 1,
+                cnt_21b4: 6,
+                m22d4: 0,
+                m22d8: 0,
+                w22dc: 0,
+                gates: &gates,
+                strats: &strats,
+                w2324: &[],
+                recs: &recs,
+            },
+            pred_ops: &mut pred_ops,
+            gw: GriceWriteInputs {
+                comp0: 1,
+                nsym: 1,
+                count: 8,
+                code: &src,
+                symbol_bytes: &sym,
+                table: &table,
+                len_width: 0,
+                k_bytes: &[],
+            },
+            gw_ops: &mut gw_ops,
+            gw_k: &mut [0u8; 4],
+            acc: 0,
+            sample_cnt: 0,
+        };
+        let rep = grice_c10_drive(&mut inp).expect("f2d2 drive ok");
+        assert_eq!(rep.u1.wrapping_sub(rep.u4), 43, "drive bits (capture)");
+        // The drains land at buf[1..6] (write starts at +1): the
+        // Wr2Pkt#2-entry capture data[1..6].
+        let want_payload = [0x04u8, 0x10, 0x09, 0x24, 0x92];
+        assert_eq!(&buf_a[1..6], &want_payload[..], "payload bytes (capture)");
+        assert_eq!(handle_a.acc, 0x40, "exit acc (capture)");
+        assert_eq!(handle_a.bitpos, 4, "exit bitpos (capture)");
+        assert_eq!(handle_a.write, DATA_BASE + 6, "exit write (capture)");
+    }
+
+    /// Round 18 — the FULL-FRAME integration: a steady-state (f2/f3)
+    /// frame from the Begain carry seed to the FINAL ENC_OUT, entirely
+    /// through the mirrored primitives: drive#1 (f2d1) → Wr2Pkt#1 →
+    /// park (bookkeeping zeroing + the WrOLAHdr 8-bit write) → drive#2
+    /// (f2d2) → Wr2Pkt#2 → finalize. The FINAL enc must equal the
+    /// vendor capture byte-exact: `04008100 24498020 10040092
+    /// 80922409`.
+    ///
+    /// The Begain front is caller-driven (seeded: enc[0..3] = 00 12 00,
+    /// framer wo=3, handle carry {acc=0x4, bp=2}) pending the carry
+    /// chain resolution; the desc wo sync (wo = write−base at every
+    /// Wr2Pkt entry — the capture invariant; the vendor's sync mechanism
+    /// not yet pinned) is applied explicitly before each move.
+    #[test]
+    fn session_full_frame_payload_to_enc() {
+        const ENC_BASE: i32 = 0x5E000;
+        const DATA_BASE: i32 = 0x473C0;
+
+        // The enc: Begain's 3 bytes (reserved 00 + header drain 0x12 +
+        // 00) + the stale enc[3] from the previous frame (the capture
+        // shows it; move #1 overwrites it).
+        let mut enc = [0u8; 32];
+        enc[1] = 0x12;
+        enc[3] = 0x04;
+        let mut framer_desc = SrcDesc {
+            base: ENC_BASE,
+            read_off: 0,
+            write_off: 3,
+            x: 0x800,
+        };
+        let mut comp_desc = SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        };
+        let mut data = [0u8; 64];
+        // The handle: the Begain carry seed {acc=0x4, bp=2, write=+0}.
+        let mut handle = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        handle.acc = 0x4;
+        handle.bitpos = 2;
+
+        // The shared fixture values (the f2/f3 steady-state capture).
+        let src = [0x10i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let gates = [0x10i32, 0];
+        let strats = [6u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        let rec0 = [0i32; REC_WORDS];
+        let empty: &[i32] = &[];
+        let recs: [&[i32]; 2] = [&rec0[..], empty];
+        let chunk_table = [(0i32, 1i32); 49];
+
+        // --- drive#1 (f2d1: cnt_21b4=7) ---
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let mut k_bytes = [0u8; 4];
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        let rep1 = {
+            let mut inp = GriceC10DriveInputs {
+                ft: 0x10,
+                field: 0x10,
+                count: 8,
+                stride: 1,
+                src: &src,
+                folded: &mut folded,
+                sums: &mut sums,
+                k_bytes: &mut k_bytes,
+                handle_a: &mut handle,
+                buf_a: &mut data,
+                chunk_table: &chunk_table,
+                pred: PredInfoInputs {
+                    n_bands: 1,
+                    cnt_21b4: 7,
+                    m22d4: 0,
+                    m22d8: 0,
+                    w22dc: 0,
+                    gates: &gates,
+                    strats: &strats,
+                    w2324: &[],
+                    recs: &recs,
+                },
+                pred_ops: &mut pred_ops,
+                gw: GriceWriteInputs {
+                    comp0: 1,
+                    nsym: 1,
+                    count: 8,
+                    code: &src,
+                    symbol_bytes: &sym,
+                    table: &table,
+                    len_width: 0,
+                    k_bytes: &[],
+                },
+                gw_ops: &mut gw_ops,
+                gw_k: &mut [0u8; 4],
+                acc: 0,
+                sample_cnt: 0,
+            };
+            grice_c10_drive(&mut inp).expect("drive#1")
+        };
+        assert_eq!(rep1.u1.wrapping_sub(rep1.u4), 43, "drive#1 bits");
+        assert_eq!(
+            &data[..6],
+            &[0x04u8, 0x20, 0x80, 0x49, 0x24, 0x92][..],
+            "drive#1 payload"
+        );
+
+        // The wo sync invariant: desc wo = write−base at the Wr2Pkt
+        // entry (the capture shows wo=6; the vendor's sync mechanism is
+        // not yet pinned — applied explicitly).
+        comp_desc.write_off = handle.write.wrapping_sub(DATA_BASE);
+        assert_eq!(comp_desc.write_off, 6);
+
+        // --- Wr2Pkt#1 (main chain; gate=1 → bookkeeping) ---
+        let out1 = framer_wr2pkt(
+            1,
+            1,
+            &mut framer_desc,
+            &mut comp_desc,
+            &mut handle,
+            &mut enc,
+            &mut data,
+        );
+        assert_eq!(framer_desc.write_off, 9, "move#1 advanced the cursor");
+        assert_eq!(
+            &enc[3..9],
+            &[0x04u8, 0x20, 0x80, 0x49, 0x24, 0x92][..],
+            "move#1 landed the payload"
+        );
+        // The bookkeeping zeroing (ro==wo) parks the handle at base.
+        handle.read = out1.c2290;
+        handle.write = out1.c2294;
+        assert_eq!((handle.read, handle.write), (DATA_BASE, DATA_BASE));
+
+        // --- The park: the WrOLAHdr 8-bit write (kind=0) ---
+        let ola = ola_header(0);
+        handle.bitwr_write(&mut data, ola.value as u32, ola.width as u32);
+        assert_eq!(data[0], 0x00, "the parked acc byte");
+        assert_eq!((handle.acc, handle.bitpos), (0x00, 7));
+        assert_eq!(handle.write, DATA_BASE + 1);
+
+        // --- drive#2 (f2d2: cnt_21b4=6, the post-park seed) ---
+        let mut pred_ops2 = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops2 = [RiceWrite { value: 0, width: 0 }; 64];
+        let rep2 = {
+            let mut inp = GriceC10DriveInputs {
+                ft: 0x10,
+                field: 0x10,
+                count: 8,
+                stride: 1,
+                src: &src,
+                folded: &mut folded,
+                sums: &mut sums,
+                k_bytes: &mut k_bytes,
+                handle_a: &mut handle,
+                buf_a: &mut data,
+                chunk_table: &chunk_table,
+                pred: PredInfoInputs {
+                    n_bands: 1,
+                    cnt_21b4: 6,
+                    m22d4: 0,
+                    m22d8: 0,
+                    w22dc: 0,
+                    gates: &gates,
+                    strats: &strats,
+                    w2324: &[],
+                    recs: &recs,
+                },
+                pred_ops: &mut pred_ops2,
+                gw: GriceWriteInputs {
+                    comp0: 1,
+                    nsym: 1,
+                    count: 8,
+                    code: &src,
+                    symbol_bytes: &sym,
+                    table: &table,
+                    len_width: 0,
+                    k_bytes: &[],
+                },
+                gw_ops: &mut gw_ops2,
+                gw_k: &mut [0u8; 4],
+                acc: 0,
+                sample_cnt: 0,
+            };
+            grice_c10_drive(&mut inp).expect("drive#2")
+        };
+        assert_eq!(rep2.u1.wrapping_sub(rep2.u4), 43, "drive#2 bits");
+        assert_eq!(
+            &data[1..6],
+            &[0x04u8, 0x10, 0x09, 0x24, 0x92][..],
+            "drive#2 payload (after the parked byte)"
+        );
+
+        comp_desc.write_off = handle.write.wrapping_sub(DATA_BASE);
+        assert_eq!(comp_desc.write_off, 6);
+
+        // --- Wr2Pkt#2 (Loop B; gate=1 → bookkeeping) ---
+        let out2 = framer_wr2pkt(
+            1,
+            1,
+            &mut framer_desc,
+            &mut comp_desc,
+            &mut handle,
+            &mut enc,
+            &mut data,
+        );
+        assert_eq!(framer_desc.write_off, 15, "move#2 advanced the cursor");
+        assert_eq!(
+            &enc[9..15],
+            &[0x00u8, 0x04, 0x10, 0x09, 0x24, 0x92][..],
+            "move#2 landed the parked+new payload"
+        );
+        assert_eq!((out2.c2290, out2.c2294), (DATA_BASE, DATA_BASE));
+
+        // --- The finalize: the WrPadding 0x81 + the marker ---
+        enc[1] = 0x81;
+        enc[framer_desc.write_off as usize] = 0x80;
+
+        // The vendor FINAL ENC_OUT — byte-exact.
+        let want: [u8; 16] = [
+            0x00, 0x81, 0x00, 0x04, 0x20, 0x80, 0x49, 0x24, 0x92, 0x00, 0x04, 0x10, 0x09, 0x24,
+            0x92, 0x80,
+        ];
+        assert_eq!(enc[..16], want);
     }
 }
