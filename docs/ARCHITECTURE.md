@@ -1270,6 +1270,47 @@ harness (`tools/validate_gricec10drive/step_caseq.py`) is the
 planned resolver. The BitPoolAdjust body is a no-op in the target
 flow ([C+0x2968] = 0x100 → early return).
 
+### 5.8 Session layer — the cross-frame accumulator chain (2026-12-28)
+
+`crates/aptx-r3/src/session.rs` (`LosslessSession`) owns the
+cross-frame chaining state of the Lossless route. Every GRice_C10
+drive updates two composer accumulators — `[C+0x2a10] += u1 − u4`
+(the 0xb4bc block) and `[C+0x2a18] += count & ~1` (GRiceWrite's
+side effect) — and the round-16f Z2 watchpoint over the healthy
+2-frame run pinned the exact ledger:
+
+```text
+stop #9:  acc2a10 0x00→0x40   (f0's sole drive)
+stop #10: acc2a10 0x40→0x80   (f1 drive#10 — the caseG3 fixture)
+stop #11: acc2a10 0x80→0xc0   (f1 drive#11 — the Loop B second run)
+smp2a18:  0x8→0x10→0x18 (+0x8 per drive — the SAME adder twice)
+```
+
+This retires the round-16d "second sample-counter adder" mystery
+(one adder, called twice) and matches the c8p16c per-frame handle
+dumps (f0-post `0x40/0x8`, f1-post `0xc0/0x18`). Frame 1 runs the
+drive TWICE (the feed orchestration's Loop B); the two f1 drives
+receive different register states, so drive#11's inputs are not
+fixture-ified yet — the session accepts both real drive reports
+(`sync_drive`) and capture-level deltas (`apply_watchpoint`). The
+f1 payload is 9 bytes at the composer data buffer (drive#10's 8 +
+drive#11's 1 — round 16f), i.e. the 16b "9 effective bytes".
+
+The round-16s gdbstub trace (re-run 2026-12-28) corroborates the
+16w parity from the other side: the vendor's handle bitpos word
+through the caseG3 drive ends at `acc=0x90, bitpos=2, write=+9` —
+exactly the mirror's post-drive state — and `handle[0xd] = 0` at
+every stop (the GRiceWrite k source is the EntropySearch output
+buffer's per-block k, not the handle byte).
+
+Still caller-driven (the ENC_OUT roll frontier, round 15z): the
+per-frame Begain carry transfer onto the composer handle and the
+bufA/bufB → ENC_OUT double-buffer roll. The payload appears TWICE
+in ENC_OUT with a 1-byte shift (enc[4..12] = data[2..9]+data[0],
+enc[12..20] = data[1..9]); reproducing the two copies needs the
+Wr2Pkt `buf_move` per-front sequence with the real descriptor
+offsets — the next probe target.
+
 ## 6. Repo layout
 
 ```

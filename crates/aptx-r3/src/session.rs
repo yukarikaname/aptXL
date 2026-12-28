@@ -1,0 +1,312 @@
+//! Session layer — the cross-frame/cross-drive chaining state of the
+//! Lossless (FT 0x10) encode route.
+//!
+//! # What the vendor pins (rounds 16c/16f + the c8p16c 2-frame capture)
+//!
+//! Every `AxEntropyComposerGRice_C10` drive updates TWO composer
+//! accumulators:
+//!
+//! * `[C+0x2a10]` (`acc2a10`) — `+= u1 − u4` (the drive's written-bit
+//!   count) at the 0xb4bc block;
+//! * `[C+0x2a18]` (`smp2a18`) — `+= count & ~1` via GRiceWrite's
+//!   b368-b374 side effect.
+//!
+//! The round-16f Z2 watchpoint on `[comp+0x2a10]` over the healthy
+//! 2-frame run (`.scratch/wp16f.log`) recorded the exact ledger:
+//!
+//! ```text
+//! stop #9:  acc2a10 0x00→0x40   (f0's sole drive)
+//! stop #10: acc2a10 0x40→0x80   (f1 drive#10 — the caseG3 fixture)
+//! stop #11: acc2a10 0x80→0xc0   (f1 drive#11 — the Loop B second run)
+//! ```
+//!
+//! and `smp2a18` ran `0x8→0x10→0x18` (+0x8 per drive — the SAME adder
+//! called twice; the round-16d "second sample-counter adder" mystery
+//! is retired by this). The c8p16c capture's per-frame handle dumps
+//! corroborate: f0-post `acc2a10=0x40 smp2a18=0x8`, f1-post
+//! `acc2a10=0xc0 smp2a18=0x18`.
+//!
+//! Frame 1 runs the drive TWICE (the feed orchestration's Loop B —
+//! round 16f); frame 0 runs it once. The two f1 drives receive
+//! DIFFERENT register states (the watchpoint's r22/r23 differ), so
+//! drive#11's inputs are not fixture-ified yet — the session therefore
+//! accepts both the real drive report (mirror-fed) and capture-level
+//! deltas for drives whose inputs are not yet pinned.
+//!
+//! The f1 payload is 9 bytes at the composer data buffer
+//! (`0x473c0..0x473c9` = drive#10's 8 bytes + drive#11's 1 byte —
+//! round 16f), i.e. the 16b "9 effective bytes" `90 00 21 c2 10 84 02
+//! 49 24` with 3 zero pad in the 12-byte data window.
+//!
+//! # Scope
+//!
+//! This module owns the accumulator chain and the drive/frame ledger
+//! ONLY. The handle carry chain (the per-frame `AxFramerBegain`
+//! transfer of the framer in-flight carry `{acc, bitpos}` onto the
+//! composer handle — caseG3's seed) and the ENC_OUT double-buffer roll
+//! (round 15z) remain caller-driven until their move-sequence probes
+//! land; see `docs/ARCHITECTURE.md` §5.7.
+
+use crate::composer::GriceC10DriveReport;
+
+/// The Lossless session's cross-frame chaining state.
+///
+/// Feed the accumulators into [`GriceC10DriveInputs::acc`] /
+/// [`GriceC10DriveInputs::sample_cnt`] before each drive and sync them
+/// back with [`LosslessSession::apply_drive`] (or
+/// [`LosslessSession::sync_drive`]) after — the drive's own in/out
+/// fields then agree with the session ledger by construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LosslessSession {
+    /// `[C+0x2a10]` — the drive-bit accumulator (`u1 − u4` per drive).
+    acc2a10: i64,
+    /// `[C+0x2a18]` — the sample counter (`count & ~1` per drive).
+    smp2a18: i64,
+    /// Total GRice_C10 drives executed.
+    drives: u32,
+    /// Drives executed in the current frame (f0: 1; f1: 2 — Loop B).
+    frame_drives: u32,
+    /// Completed frames.
+    frames: u32,
+}
+
+impl LosslessSession {
+    /// A fresh session (all-zero accumulators — the pre-f0 state).
+    pub fn new() -> Self {
+        Self {
+            acc2a10: 0,
+            smp2a18: 0,
+            drives: 0,
+            frame_drives: 0,
+            frames: 0,
+        }
+    }
+
+    /// `[C+0x2a10]` — the drive-bit accumulator.
+    pub fn acc2a10(&self) -> i64 {
+        self.acc2a10
+    }
+
+    /// `[C+0x2a18]` — the sample counter.
+    pub fn smp2a18(&self) -> i64 {
+        self.smp2a18
+    }
+
+    /// Total drives executed.
+    pub fn drives(&self) -> u32 {
+        self.drives
+    }
+
+    /// Drives executed in the current frame.
+    pub fn frame_drives(&self) -> u32 {
+        self.frame_drives
+    }
+
+    /// Completed frames.
+    pub fn frames(&self) -> u32 {
+        self.frames
+    }
+
+    /// Seed the accumulators from a capture (e.g. the c8p16c f0-post
+    /// handle dump `acc2a10=0x40 smp2a18=0x8`).
+    pub fn seed(&mut self, acc2a10: i64, smp2a18: i64) {
+        self.acc2a10 = acc2a10;
+        self.smp2a18 = smp2a18;
+    }
+
+    /// One drive's bookkeeping: `acc2a10 += bits` (the report's
+    /// `u1 − u4`), `smp2a18 += count & ~1`. `bits` comes from a real
+    /// drive report; the capture-level path ([`Self::apply_watchpoint`])
+    /// passes the watchpoint delta directly.
+    pub fn apply_drive(&mut self, bits: i32, count: i32) {
+        self.acc2a10 = self.acc2a10.wrapping_add(i64::from(bits));
+        self.smp2a18 = self.smp2a18.wrapping_add(i64::from(count & !1));
+        self.drives += 1;
+        self.frame_drives += 1;
+    }
+
+    /// Sync from a real drive report: the bit delta is the report's
+    /// `u1 − u4`; the sample delta is cross-checked against the
+    /// drive's own `sample_cnt` accumulation when the caller fed the
+    /// session seed into the drive inputs (the test pins the
+    /// agreement).
+    pub fn sync_drive(&mut self, rep: &GriceC10DriveReport, count: i32) {
+        self.apply_drive(rep.u1.wrapping_sub(rep.u4), count);
+    }
+
+    /// A capture-level drive step: the round-16f watchpoint delta for
+    /// a drive whose inputs are not fixture-ified yet (f1 drive#11).
+    pub fn apply_watchpoint(&mut self, bits: i32, count: i32) {
+        self.apply_drive(bits, count);
+    }
+
+    /// The frame boundary (the feed orchestration's finalize): the
+    /// per-frame drive ledger resets, the frame count advances.
+    pub fn end_frame(&mut self) {
+        self.frame_drives = 0;
+        self.frames += 1;
+    }
+}
+
+impl Default for LosslessSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bitbuf::{BitBuffer, SrcDesc};
+    use crate::composer::{GriceC10DriveInputs, grice_c10_drive};
+    use crate::gricewrite::{GriceWriteInputs, RiceWrite};
+    use crate::predictorinfo::{PredInfoInputs, PredInfoOp};
+    use crate::process::REC_WORDS;
+
+    /// The caseG3 fixture base (round 16w: the vendor validator's
+    /// BUFA = 0x1F000, so the PointerUpdate delta matches
+    /// bit-for-bit).
+    const BASE_A: i32 = 0x1F000;
+
+    /// The pure round-16f watchpoint ledger: three drives (f0's sole
+    /// drive + f1's two), each +0x40 bits / +0x8 samples, ending on
+    /// the c8p16c f1-post capture (`acc2a10=0xc0 smp2a18=0x18`).
+    #[test]
+    fn session_watchpoint_ledger() {
+        let mut s = LosslessSession::new();
+        // stop #9: f0's sole drive.
+        s.apply_watchpoint(0x40, 8);
+        assert_eq!((s.acc2a10(), s.smp2a18()), (0x40, 0x8), "f0-post");
+        s.end_frame();
+        // stops #10/#11: f1's two drives.
+        s.apply_watchpoint(0x40, 8);
+        assert_eq!((s.acc2a10(), s.smp2a18()), (0x80, 0x10), "f1 drive#10");
+        s.apply_watchpoint(0x40, 8);
+        assert_eq!(
+            (s.acc2a10(), s.smp2a18()),
+            (0xC0, 0x18),
+            "f1-post — the c8p16c handle f1 capture"
+        );
+        s.end_frame();
+        assert_eq!((s.drives(), s.frames()), (3, 2));
+        assert_eq!(s.frame_drives(), 0);
+    }
+
+    /// The chained session over the REAL mirror drive: f0 seeded from
+    /// the capture, f1 drive#10 run through `grice_c10_drive` on the
+    /// caseG3 inputs (round 16w full parity), f1 drive#11 at the
+    /// capture-level delta. The drive's own `acc`/`sample_cnt`
+    /// accumulation must agree with the session ledger at every step
+    /// (the two independent paths — the drive's in/out fields and the
+    /// session's apply — land on the same values).
+    #[test]
+    fn session_caseg3_chain() {
+        // f0: the capture-level drive (its inputs are not
+        // fixture-ified; the 16f stop #9 delta + the c8p16c f0-post
+        // handle dump pin the state).
+        let mut s = LosslessSession::new();
+        s.apply_watchpoint(0x40, 8);
+        s.end_frame();
+        assert_eq!((s.acc2a10(), s.smp2a18()), (0x40, 0x8));
+
+        // f1 drive#10: the caseG3 fixture through the real mirror.
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let mut k_bytes = [0u8; 4];
+        let mut buf_a = [0u8; 64];
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        let src = [0x10i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let gates = [0x10i32, 0];
+        let strats = [0u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        let mut rec0 = [0i32; REC_WORDS];
+        rec0[36] = 1;
+        rec0[40] = 0x12;
+        rec0[41] = 0x12;
+        let empty: &[i32] = &[];
+        let recs: [&[i32]; 2] = [&rec0[..], empty];
+        let chunk_table = [(0i32, 1i32); 49];
+        // The handle seed: the f1 Begain transfer (round 16j/16g —
+        // framer {acc=0x4, bp=0x2} copied onto the composer handle;
+        // write 1 byte in after the flush drain; spare headroom 0xA40).
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: BASE_A,
+            read_off: 1,
+            write_off: 1,
+            x: 0xA40,
+        });
+        handle_a.acc = 0x4;
+        handle_a.bitpos = 2;
+        let mut inp = GriceC10DriveInputs {
+            ft: 0x10,
+            field: 0x10,
+            count: 8,
+            stride: 1,
+            src: &src,
+            folded: &mut folded,
+            sums: &mut sums,
+            k_bytes: &mut k_bytes,
+            handle_a: &mut handle_a,
+            buf_a: &mut buf_a,
+            chunk_table: &chunk_table,
+            pred: PredInfoInputs {
+                n_bands: 1,
+                cnt_21b4: 8,
+                m22d4: 5,
+                m22d8: 5,
+                w22dc: 0,
+                gates: &gates,
+                strats: &strats,
+                w2324: &[],
+                recs: &recs,
+            },
+            pred_ops: &mut pred_ops,
+            gw: GriceWriteInputs {
+                comp0: 1,
+                nsym: 1,
+                count: 8,
+                code: &src,
+                symbol_bytes: &sym,
+                table: &table,
+                len_width: 0,
+                k_bytes: &[],
+            },
+            gw_ops: &mut gw_ops,
+            gw_k: &mut [0u8; 4],
+            // The session seeds: the f0-post capture.
+            acc: s.acc2a10(),
+            sample_cnt: s.smp2a18(),
+        };
+        let rep = grice_c10_drive(&mut inp).expect("caseG3 drive ok");
+        // The round-16w pins: the 64-bit drive budget, the post-drive
+        // handle state.
+        assert_eq!(rep.u1.wrapping_sub(rep.u4), 0x40, "drive bits");
+        assert_eq!(handle_a.acc, 0x90, "post-drive acc (vendor)");
+        assert_eq!(handle_a.bitpos, 2, "post-drive bitpos (vendor)");
+        // The drive's own accumulation agrees with the seed+delta.
+        assert_eq!(rep.acc, 0x80, "drive acc2a10 (16f stop #10)");
+        assert_eq!(rep.sample_cnt, 0x10, "drive smp2a18 (16f)");
+        // The session ledger syncs to the SAME values.
+        s.sync_drive(&rep, 8);
+        assert_eq!(s.acc2a10(), rep.acc, "session ↔ drive agreement");
+        assert_eq!(s.smp2a18(), rep.sample_cnt);
+        assert_eq!((s.acc2a10(), s.smp2a18()), (0x80, 0x10));
+        assert_eq!(s.frame_drives(), 1);
+
+        // f1 drive#11 (the Loop B second run): the capture-level delta
+        // (16f stop #11; its inputs are not fixture-ified yet — the
+        // watchpoint's r22/r23 differ from drive#10's).
+        s.apply_watchpoint(0x40, 8);
+        assert_eq!(
+            (s.acc2a10(), s.smp2a18()),
+            (0xC0, 0x18),
+            "f1-post — the c8p16c handle f1 capture"
+        );
+        s.end_frame();
+        // Three drives total: f0's sole drive + f1's two.
+        assert_eq!((s.drives(), s.frames()), (3, 2));
+        assert_eq!(s.frame_drives(), 0);
+    }
+}

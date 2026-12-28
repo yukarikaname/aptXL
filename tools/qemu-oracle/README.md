@@ -4125,6 +4125,36 @@ the vendor's bitpos trajectory and the handle[0xd] value at GW time.
 That settles whether the vendor enters GW at bp=0 (and how the acc is
 full there) or bp=3 with r19=3.
 
+**Round 17 — the session accumulator chain closes in the mirror; the
+16s trace re-run corroborates 16w from the vendor side.**
+
+`crates/aptx-r3/src/session.rs` (`LosslessSession`) chains the two
+per-drive composer accumulators across frames: `[C+0x2a10] += u1−u4`
+and `[C+0x2a18] += count&~1`. The 16f watchpoint ledger (f0: 1 drive →
+0x40/0x8; f1: 2 drives → 0x80/0x10 → 0xc0/0x18) is replayed two ways
+in the Rust tests: capture-level deltas (`apply_watchpoint`) and the
+REAL caseG3 drive through `grice_c10_drive` (`sync_drive`) — the
+drive's own in/out accumulation and the session ledger land on the
+SAME values at every step, ending on the c8p16c f1-post capture
+(`acc2a10=0xc0, smp2a18=0x18`). The round-16d "second sample-counter
+adder" is formally retired (one adder, called twice — the Loop B
+second drive).
+
+The 16s gdbstub trace (`caseg3_trace.py`, re-run 2026-12-28 against
+the stock 294-flip image) logs the vendor's handle bitpos word
+through the caseG3 drive: 46 stops, `handle[0xd] = 0` at EVERY stop
+(the GRiceWrite k source is the EntropySearch output buffer's
+per-block k — the 16w rule — not the handle byte), and the final
+state `acc=0x90, bitpos=2, write=+9` — exactly the mirror's post-drive
+handle state that `threading_true_seed_payload` (16w) pins. The
+bitpos trajectory (2→0 drains at 0x76ac, capacity rebuilds at 0x766c)
+matches the cap/take drain model in `bitbuf.rs`.
+
+The ENC_OUT roll (round 15z) remains the frontier: the payload's two
+shifted copies in ENC_OUT (enc[4..12] = data[2..9]+data[0],
+enc[12..20] = data[1..9]) need the per-front Wr2Pkt `buf_move`
+sequence with the real descriptor offsets — the next probe target.
+
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 
 - **RunQuantStrategy entry (0x9ad0-0x9adc)**: the packet computes

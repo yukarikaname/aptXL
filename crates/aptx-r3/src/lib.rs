@@ -153,6 +153,7 @@ mod process;
 mod quant;
 mod replay;
 mod rice;
+mod session;
 mod truk;
 mod trukfix;
 mod truklpc;
@@ -189,6 +190,7 @@ pub use rice::{
     RiceError, RiceWords, encode_words, read_signed_rice, signed_rice_len, signed_rice_split,
     write_rice, write_signed_rice,
 };
+pub use session::LosslessSession;
 pub use truk::{TrukArgs, TrukError, TrukReport, ax_block_truk};
 pub use trukfix::{
     TrukFixArgs, TrukFixError, TrukFixReport, ax_block_truk_fix, find_best_predictor,
