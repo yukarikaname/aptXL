@@ -153,6 +153,8 @@ mod process;
 mod quant;
 mod replay;
 mod rice;
+mod truk;
+mod truklpc;
 
 pub use bitbuf::{BitBuffer, SrcDesc};
 pub use bitreader::BitReader;
@@ -182,6 +184,10 @@ pub use process::{
 };
 pub use quant::{DeltaState, QuantError, QuantState, QuantTables, R3Quantizer};
 pub use replay::{ChainOut, ComposerOut, FramerModel, run_framing_chain};
+pub use truk::{TrukArgs, TrukError, TrukReport, ax_block_truk};
+pub use truklpc::{
+    TrukLpcArgs, TrukLpcError, TrukLpcReport, ax_block_truk_lpc,
+};
 pub use rice::{
     RiceError, RiceWords, encode_words, read_signed_rice, signed_rice_len, signed_rice_split,
     write_rice, write_signed_rice,
