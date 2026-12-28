@@ -4268,9 +4268,27 @@ f2d1, f2d2) is now fixture-exact; f3's drives produce the f2 payloads
 byte-identically (steady state; cnt_21b4 5/4 vs 7/6 is record-count
 insensitive with the zero record).
 
-Remaining for the full session: the Begain carry-chain source (the
-framer in-flight state per frame — {0x10,4} f0/f1, {0x4,2} f2/f3) and
-the pump copy addressing (the caller-supplied offsets until the
+7. **The Begain carry chain — HALF resolved (short path mirror-
+   verified; long path identified)**. The carry = the composer handle
+   seed at drive#1, and the path depends on `GetUnRead` AFTER the
+   Begain-entry flush (0x6fa8 Flush + 0x6fb0 GetUnRead):
+   - f0/f1: the composer handle parks fresh/parked ({acc=0, bp=8},
+     read==write) → the flush is a no-op → GetUnRead=0 → the SHORT
+     path. The mirror reproduces the captured carry {acc=0x10, bp=4}
+     exactly: pre-occupy {0x20, bp5} + the 9-bit header V = h29c8>>3
+     = 1 → the top 5 bits (00000) drain 0x20 into buf[1], the low 4
+     bits (0001) stay in flight at <<4 = 0x10 (pinned by
+     `replay::tests::begain_front_localization`).
+   - f2/f3: f1's drive#2 exits {acc=0, bp=6} and the Wr2Pkt#2
+     bookkeeping leaves the handle parked at read==write with acc/bp
+     intact → the Begain flush DRAINS the partial acc (write→+1) →
+     GetUnRead = 8 → the LONG overlap/continuation path (0x7148) →
+     the captured carry {acc=0x4, bp=2} comes from the un-mirrored
+     overlap machinery. Mirroring it needs the 0x7140-0x71f0
+     disassembly + a Begain-time framer-state capture.
+
+Remaining for the full session: the long-path carry mirror (f2/f3),
+and the pump copy addressing (the caller-supplied offsets until the
 pump-time CWBuf watchpoint lands). The wo-sync invariant is resolved
 (see point 6 — the PointerUpdate desc store).
 

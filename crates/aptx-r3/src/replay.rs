@@ -332,6 +332,12 @@ mod tests {
                 // THIS MATCHES THE WATCHPOINT (acc = 0x20, cap = 8).
                 assert_eq!(framer_buf[1], 0x20);
                 assert_eq!(carry.bitpos, 4);
+                // Round 18: the carry's acc — the V low 4 bits (0001)
+                // placed at <<4 = 0x10. This IS the captured f0/f1
+                // Begain carry {acc=0x10, bp=4} (drive_entry2.log
+                // hits #1/#2 handle seeds) — the short-form path is
+                // mirror-verified end to end.
+                assert_eq!(carry.acc, 0x10, "the f0/f1 carry acc");
                 assert_eq!(handle.write, 0x5e002);
                 // The vendor's final ENC_OUT[1] = 0x81 is a LATER
                 // write, not this drain (0x20 ≠ 0x81 — bit 5 differs).

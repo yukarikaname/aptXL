@@ -1401,9 +1401,18 @@ the 295-flip image where the 0x9ad0 packet-start quirk still
 perturbed the RQS entry stores. Per-frame OUT0: f0 `0x85108100`,
 f1 `0x82108100`, f2/f3 `0x04008100`.
 
-Still caller-driven: the per-frame Begain carry transfer onto the
-composer handle (the framer in-flight carry `{acc, bitpos}` —
-caseG3's seed) is not yet wired into the session.
+**The Begain carry chain — HALF resolved**: the carry (the composer
+handle seed at drive#1) depends on `GetUnRead` AFTER the Begain-entry
+flush. f0/f1 park fresh/parked ({acc=0, bp=8}, read==write) →
+GetUnRead=0 → the SHORT path, and the mirror reproduces the captured
+carry {acc=0x10, bp=4} exactly (pre-occupy {0x20, bp5} + the 9-bit
+header V = h29c8>>3 = 1 → drain 0x20, carry 0001<<4 = 0x10 — pinned
+by `replay::tests::begain_front_localization`). f2/f3: the previous
+frame's drive#2 exits {acc=0, bp=6} with the handle parked → the
+Begain flush DRAINS the partial acc (write→+1) → GetUnRead = 8 → the
+LONG overlap/continuation path (0x7148) → the captured carry
+{acc=0x4, bp=2} comes from the un-mirrored overlap machinery (needs
+the 0x7140-0x71f0 disassembly + a Begain-time framer-state capture).
 
 ## 6. Repo layout
 
