@@ -309,4 +309,109 @@ mod tests {
         assert_eq!((s.drives(), s.frames()), (3, 2));
         assert_eq!(s.frame_drives(), 0);
     }
+
+    /// Round 18 — the current-image drive fixture: the re-captured
+    /// 294-flip inputs (`.scratch/drive_entry2.log` hit#4, f2 drive#1)
+    /// through the mirror drive must reproduce the vendor's 43-bit
+    /// payload. The old-image caseG3 (64 bits) does NOT carry over —
+    /// the pred fields changed with the 0x9ad0 unflip (m22d4/m22d8
+    /// 5→0, the record block 3 nonzero→zero, cnt_21b4 8→7):
+    ///
+    /// ```text
+    /// entry (capture):  handle {acc=0x4, bp=2, write=+0} — the f2/f3
+    ///                   Begain carry {0x4, 2}; desc {base, 0, 0, 0xa38};
+    ///                   code matrix [0x10, 0×7]; pred: n_bands=1,
+    ///                   cnt_21b4=7, m22d4=0, m22d8=0, w22dc=0,
+    ///                   gates=[0x10, 0], strats=[6], record zeros
+    /// exit (Wr2Pkt#1 entry capture): u1−u4 = 43; data[0..6] =
+    ///                   04 20 80 49 24 92; handle {acc=0, bp=7,
+    ///                   write=+6}
+    /// ```
+    ///
+    /// The PointerUpdate delta word (buf[8..12]) is NOT asserted: the
+    /// real run shows zeros there while the mirror writes
+    /// `write − buf[0..4]` — the fixture-vs-real-run delta discrepancy
+    /// (the old-image fixture showed the delta; the real runs on both
+    /// images show zeros). It does not flow into ENC_OUT (the moves
+    /// take data[0..6]).
+    #[test]
+    fn session_current_image_f2d1() {
+        const DATA_BASE: i32 = 0x473C0;
+
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let mut k_bytes = [0u8; 4];
+        let mut buf_a = [0u8; 64];
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        // The code matrix at C+0x60 (capture: [0x10, 0×7]).
+        let src = [0x10i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let gates = [0x10i32, 0];
+        let strats = [6u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        // The band record: all-zero (capture: rec nz=[]).
+        let rec0 = [0i32; REC_WORDS];
+        let empty: &[i32] = &[];
+        let recs: [&[i32]; 2] = [&rec0[..], empty];
+        let chunk_table = [(0i32, 1i32); 49];
+        // The handle seed: the f2/f3 Begain carry {acc=0x4, bp=2},
+        // write=+0, spare headroom 0xa38 (capture).
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        handle_a.acc = 0x4;
+        handle_a.bitpos = 2;
+        let mut inp = GriceC10DriveInputs {
+            ft: 0x10,
+            field: 0x10,
+            count: 8,
+            stride: 1,
+            src: &src,
+            folded: &mut folded,
+            sums: &mut sums,
+            k_bytes: &mut k_bytes,
+            handle_a: &mut handle_a,
+            buf_a: &mut buf_a,
+            chunk_table: &chunk_table,
+            pred: PredInfoInputs {
+                n_bands: 1,
+                cnt_21b4: 7,
+                m22d4: 0,
+                m22d8: 0,
+                w22dc: 0,
+                gates: &gates,
+                strats: &strats,
+                w2324: &[],
+                recs: &recs,
+            },
+            pred_ops: &mut pred_ops,
+            gw: GriceWriteInputs {
+                comp0: 1,
+                nsym: 1,
+                count: 8,
+                code: &src,
+                symbol_bytes: &sym,
+                table: &table,
+                len_width: 0,
+                k_bytes: &[],
+            },
+            gw_ops: &mut gw_ops,
+            gw_k: &mut [0u8; 4],
+            acc: 0,
+            sample_cnt: 0,
+        };
+        let rep = grice_c10_drive(&mut inp).expect("current-image drive ok");
+        // The capture pins: 43 drive bits, the 6 drained payload bytes,
+        // the exit handle state.
+        assert_eq!(rep.u1.wrapping_sub(rep.u4), 43, "drive bits (capture)");
+        let want_payload = [0x04u8, 0x20, 0x80, 0x49, 0x24, 0x92];
+        assert_eq!(&buf_a[..6], &want_payload[..], "payload bytes (capture)");
+        assert_eq!(handle_a.acc, 0x00, "exit acc (capture)");
+        assert_eq!(handle_a.bitpos, 7, "exit bitpos (capture)");
+        assert_eq!(handle_a.write, DATA_BASE + 6, "exit write (capture)");
+    }
 }
