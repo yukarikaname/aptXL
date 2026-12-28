@@ -397,12 +397,17 @@ mod tests {
     ///                   write=+6}
     /// ```
     ///
-    /// The PointerUpdate delta word (buf[8..12]) is NOT asserted: the
-    /// real run shows zeros there while the mirror writes
-    /// `write − buf[0..4]` — the fixture-vs-real-run delta discrepancy
-    /// (the old-image fixture showed the delta; the real runs on both
-    /// images show zeros). It does not flow into ENC_OUT (the moves
-    /// take data[0..6]).
+    /// The PointerUpdate delta word (buf[8..12]) is NOT asserted — and
+    /// round 18 resolved why: the vendor's formula is
+    /// `delta = write − *handle[0x1c]; *(handle[0x1c]+8) = delta`, and
+    /// the REAL runs' desc pointer targets the composer desc struct, so
+    /// the store lands at desc+8 = wo (the wo sync) and buf[8..12]
+    /// stays zero — not a discrepancy. The fixture's delta word was the
+    /// aliasing-layout artifact (there handle[0x1c] = BUFA, so the same
+    /// formula reads buf[0..4] and writes buf[8..12]). The mirror keeps
+    /// both targets: [`BitBuffer::pointer_update`] (fixture) and
+    /// `pointer_update_desc` (real run). Neither flows into ENC_OUT
+    /// (the moves take data[0..6]).
     #[test]
     fn session_current_image_f2d1() {
         const DATA_BASE: i32 = 0x473C0;
@@ -668,9 +673,11 @@ mod tests {
     ///
     /// The Begain front is caller-driven (seeded: enc[0..3] = 00 12 00,
     /// framer wo=3, handle carry {acc=0x4, bp=2}) pending the carry
-    /// chain resolution; the desc wo sync (wo = write−base at every
-    /// Wr2Pkt entry — the capture invariant; the vendor's sync mechanism
-    /// not yet pinned) is applied explicitly before each move.
+    /// chain resolution. The wo sync rides the drive's PointerUpdate
+    /// (round 18: the real-run target is the composer desc —
+    /// `BitBuffer::pointer_update_desc` stores write−base at desc+8 =
+    /// wo, which IS the invariant), fed to the framer's desc copy
+    /// before each move.
     #[test]
     fn session_full_frame_payload_to_enc() {
         const ENC_BASE: i32 = 0x5E000;
@@ -771,10 +778,12 @@ mod tests {
             "drive#1 payload"
         );
 
-        // The wo sync invariant: desc wo = write−base at the Wr2Pkt
-        // entry (the capture shows wo=6; the vendor's sync mechanism is
-        // not yet pinned — applied explicitly).
-        comp_desc.write_off = handle.write.wrapping_sub(DATA_BASE);
+        // The wo sync (round 18 resolved): the real-run PointerUpdate
+        // (handle[0x1c] → the composer desc) stores write−base at
+        // desc+8 = wo — modelled by pointer_update_desc and fed to the
+        // framer's desc copy.
+        handle.pointer_update_desc();
+        comp_desc.write_off = handle.desc.write_off;
         assert_eq!(comp_desc.write_off, 6);
 
         // --- Wr2Pkt#1 (main chain; gate=1 → bookkeeping) ---
@@ -857,7 +866,9 @@ mod tests {
             "drive#2 payload (after the parked byte)"
         );
 
-        comp_desc.write_off = handle.write.wrapping_sub(DATA_BASE);
+        // The wo sync after drive#2 (the same PointerUpdate mechanism).
+        handle.pointer_update_desc();
+        comp_desc.write_off = handle.desc.write_off;
         assert_eq!(comp_desc.write_off, 6);
 
         // --- Wr2Pkt#2 (Loop B; gate=1 → bookkeeping) ---

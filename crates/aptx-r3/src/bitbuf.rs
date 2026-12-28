@@ -162,15 +162,20 @@ impl BitBuffer {
         self.desc.write_off
     }
 
-    /// Mirror of `AxBitWr8BS1_PointerUpdate` (`0x7be0`): the vendor
-    /// computes `delta = handle[0x14] (write) − *handle[0x1c] (*desc.base)`,
-    /// stores it at `*desc.base + 8` (the buffer's OWN header word 2 —
-    /// the descriptor is NOT touched) and returns it.
+    /// Mirror of `AxBitWr8BS1_PointerUpdate` (`0x7be0`) — the VALIDATOR-
+    /// FIXTURE target variant. The vendor body is the unified formula
+    /// `delta = write − *handle[0x1c]; *(handle[0x1c]+8) = delta` — the
+    /// target is whatever the desc pointer addresses. In the drive
+    /// validator's fixtures `handle[0x1c]` = BUFA (the buffer head
+    /// doubles as the header), so `*desc_ptr` = buf[0..4] and the store
+    /// lands at buf[8..12]: caseA `write−4` (the drained data word),
+    /// caseB `write−2`, caseE `write−0x21`, fresh-handle `write−0`.
     ///
-    /// Pinned by the drive validator's BUFA+8 readback
-    /// (`tools/validate_gricec10drive`): caseA `write−4` (the drained
-    /// data word), caseB `write−2`, caseE `write−0x21`, fresh-handle
-    /// cases `write−0`. The earlier `desc.write_off` model was wrong.
+    /// In the REAL runs `handle[0x1c]` = the composer's desc struct
+    /// (C+0x2264) — see [`BitBuffer::pointer_update_desc`] for that
+    /// variant (the wo sync). Round 18 resolved the apparent
+    /// discrepancy: the real runs' buf[8..12] zeros are NOT a
+    /// disagreement — the real PointerUpdate never touches them.
     pub fn pointer_update(&mut self, buf: &mut [u8]) -> i32 {
         let header = if buf.len() >= 4 {
             i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])
@@ -181,6 +186,28 @@ impl BitBuffer {
         if buf.len() >= 12 {
             buf[8..12].copy_from_slice(&delta.to_le_bytes());
         }
+        delta
+    }
+
+    /// The REAL-RUN variant of the vendor's PointerUpdate formula
+    /// (round 18): with `handle[0x1c]` → the composer desc struct,
+    /// `*desc_ptr` = `desc.base` and the store at `desc_ptr+8` lands at
+    /// `desc.write_off`:
+    ///
+    /// ```text
+    /// delta = write − desc.base;  desc.write_off = delta
+    /// ```
+    ///
+    /// **This is the wo sync**: it makes `desc wo = write − base` at
+    /// every `AxFramerWr2Pkt` entry (the capture invariant — drive#1's
+    /// exit write = base+6 → wo = 6 at the Wr2Pkt#1 entry), which is
+    /// why the session/full-frame tests no longer need an explicit
+    /// `comp_desc.write_off` assignment. `AxBitWr8BS1_Flush` carries
+    /// the same unified formula (its tail at 0x7c1c-0x7c2c is the
+    /// identical `write − *desc_ptr → *(desc_ptr+8)` store).
+    pub fn pointer_update_desc(&mut self) -> i32 {
+        let delta = self.write.wrapping_sub(self.desc.base);
+        self.desc.write_off = delta;
         delta
     }
 
@@ -261,6 +288,41 @@ mod vendor_bitbuf {
             x: 0,
         });
         assert_eq!(fresh.get_unwrote(), 8);
+    }
+
+    /// Round 18 — the wo-sync invariant: the real-run PointerUpdate
+    /// (handle[0x1c] → the composer desc) stores
+    /// `delta = write − desc.base` at `desc+8` = `desc.write_off`.
+    /// Pinned by the capture: drive#1's exit write = base+6 → wo = 6 at
+    /// the Wr2Pkt#1 entry — and the real runs' buf[8..12] stay zero
+    /// (the fixture's delta word was the aliasing-layout artifact).
+    #[test]
+    fn vendor_pointer_update_desc_syncs_wo() {
+        let mut bb = BitBuffer::set_buf(&SrcDesc {
+            base: 0x473C0,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        bb.write = 0x473C0 + 6;
+        let delta = bb.pointer_update_desc();
+        assert_eq!(delta, 6, "write − desc.base");
+        assert_eq!(bb.desc.write_off, 6, "the store at desc+8 = wo");
+        // The flush tail carries the same unified formula (0x7c1c-
+        // 0x7c2c): the mirror's flush already synced desc.write_off.
+        let mut bb2 = BitBuffer::set_buf(&SrcDesc {
+            base: 0x473C0,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        bb2.write = 0x473C0 + 5;
+        bb2.acc = 0x48;
+        bb2.bitpos = 1;
+        let mut buf = [0u8; 16];
+        bb2.flush(&mut buf);
+        assert_eq!(buf[5], 0x48, "the drain byte at the write position");
+        assert_eq!(bb2.desc.write_off, 6, "the flush wo sync");
     }
 
     #[test]

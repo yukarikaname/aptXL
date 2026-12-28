@@ -1365,9 +1365,21 @@ exact on the first run), and `session_full_frame_payload_to_enc`
 chains the whole steady-state frame — drive#1 → Wr2Pkt#1 → park →
 drive#2 → Wr2Pkt#2 → finalize — through the mirrored primitives and
 lands the vendor FINAL `04008100 24498020 10040092 80922409`
-byte-exact. The PointerUpdate delta word (buf[8..12]) is the one
-documented real-run discrepancy (zeros in the real runs vs the
-mirror's `write − buf[0..4]`; it never enters the move window).
+byte-exact.
+
+**The PointerUpdate decode (0x7be0) resolved the wo-sync invariant
+and the buf[8..12 "discrepancy"]** — one unified formula:
+`delta = write − *handle[0x1c]; *(handle[0x1c]+8) = delta` (the
+`AxBitWr8BS1_Flush` tail carries the identical store). The target is
+whatever the desc pointer addresses: in the real runs
+`handle[0x1c]` = the composer desc struct, so delta = write −
+desc.base lands at desc+8 = **wo — the wo sync** that makes
+wo = write−base at every Wr2Pkt entry, and buf[8..12] stays zero
+(not a disagreement). In the validator fixtures `handle[0x1c]` =
+BUFA, so the same formula reads buf[0..4] and writes buf[8..12] —
+the old "delta word" was the aliasing-layout artifact. The mirror
+keeps both targets: `BitBuffer::pointer_update` (fixture) +
+`pointer_update_desc` (real run — the full-frame test's wo sync).
 
 The transient frames are fixture-exact too
 (`session_current_image_f0d1` / `..._f1d1` / `..._f1d2`): f0's drive
