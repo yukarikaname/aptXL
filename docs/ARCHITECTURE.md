@@ -1315,37 +1315,48 @@ window `[ro..wo]` into the framer buffer at the framer write cursor:
 ```text
 per frame (steady state):
   Begain      framer wo → 3 (reserved enc[0] + header drain enc[1..3])
-  drive#1     comp desc wo → 6 (6 payload bytes at data[0..6])
-  Wr2Pkt#1    comp[0..6] → framer[3..9]   (wo 3→9)
-  drive#2     +3 bits only (no drain) — see the open question below
+  drive#1     43 bits; 6 drains → comp wo=6, write=+6
+  Wr2Pkt#1    comp[0..6] → framer[3..9]   (wo 3→9); the move
+              consumes the whole pending window → the bookkeeping's
+              ro==wo branch zeroes both offsets and parks the handle
+              at read=write=base
+  WrOLAHdr    BitWr_Write(handleA, handleA[3]&0x7f = 0, 8): the 8-bit
+              write from write=base+0 drains acc into data[0] (the
+              PARKED byte) and advances write→+1; bitpos survives
+  drive#2     43 bits; 5 drains (write +1→+6, wo→6)
   Wr2Pkt#2    comp[0..6] → framer[9..15]  (wo 9→15)
   finalize    WrPadding: enc[1] = 0x81, marker enc[15] = 0x80
 ```
 
 So the final 16-byte packet = `[00 reserved] [81 padding header]
-[00] [drive#1 payload ×6] [park+drive#2 payload ×6] [80 marker]`.
+[00] [drive#1 payload ×6] [parked acc + drive#2 payload ×6] [80
+marker]`.
 
-The 0xb390 (GRice_C10 entry) run resolved the rewrite: it is the
-interlude **park** — between the two moves the composer handle
-undergoes a capture-identical transform (f1/f2/f3):
-`data[0] := acc; acc := 0; bitpos unchanged; write := base+1;
-desc wo := 0`. The parked acc byte becomes the first byte of the Loop
-B move (the two ENC copies differ by it). The Wr2Pkt bookkeeping body
-is ruled out as the writer (disasm 0x6d44-0x6d80: offset zeroing +
-c2290/c2294 sync only); the remaining candidates are OnChunkComplete
-/ SetCfg×2 / WrOLAHdr / BPA / the ComprRun#2 prologue. The drive-entry
-trace also pinned: f0 runs ONE drive through the Loop B site only
-(its state[8]!=1 gate route skips the main chain; Begain cursor wo=2,
-not 3), the per-frame Begain carries are {acc=0x10, bp=4} (f0/f1) and
-{acc=0x4, bp=2} (f2/f3), and every drive writes 43 bits on the current
-image — the old-image caseG3's 64-bit shape does not carry over, so
-the drive fixtures need re-capture on the 294-flip image.
+The interlude **park** is DECOMPOSED into two vendor-verified
+primitives (no separate writer): the Wr2Pkt#1 bookkeeping zeroing
+(the move consumes the whole pending window, so `ro == wo` → both
+offsets zeroed, handle parked at base — `framer_wr2pkt` already
+models this) + `AxFramerWrOLAHdr` (0x7280), whose disassembly is the
+tail call `BitWr_Write(handleA, memub(handleA+3) & 0x7f, 8)` — in the
+target flow the mailbox high byte is 0, so it writes 8 zero bits from
+the parked handle, draining `acc` into `data[0]`. The parked byte
+becomes the first byte of the Loop B move (the two ENC copies differ
+by it). The drive-entry trace also pinned: f0 runs ONE drive through
+the Loop B site only (its state[8]!=1 gate route skips the main chain;
+Begain cursor wo=2, not 3), the per-frame Begain carries are
+{acc=0x10, bp=4} (f0/f1) and {acc=0x4, bp=2} (f2/f3), and every drive
+writes 43 bits on the current image — the old-image caseG3's 64-bit
+shape does not carry over. The drive-input re-capture on the 294-flip
+image (`.scratch/drive_entry2.log`): code matrix [0x10, 0×7]
+(unchanged structural front), m22d4/m22d8 = 0 (the old 5/5 came from
+the 0x9ad0 quirk perturbing the RQS entry stores), strats = 6, the
+band record all-zero, cnt_21b4 counting down 9,9,8,7,6,5,4 per drive.
 
 The roll is replayed BYTE-EXACT in the mirror:
 `replay::tests::roll_replay_enc_out_exact` (the 16-byte steady-state
 packet) and `roll_replay_f0_single_move` (f0's 9-byte packet) run the
-captured states through the mirrored `framer_wr2pkt` +
-`replay::park_pending_acc`.
+captured states through the mirrored `framer_wr2pkt` + the
+bookkeeping sync + the `ola_header`-shaped 8-bit write.
 
 The run also refreshes the reference stream: the 294-flip
 hardware-accurate image (0x9AD0 unflipped) produces

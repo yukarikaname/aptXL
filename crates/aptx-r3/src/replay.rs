@@ -171,32 +171,30 @@ pub fn run_framing_chain(
     }
 }
 
-/// The interlude "park" — the round-18 capture-pinned handle transform
-/// that runs BETWEEN the frame's two `AxFramerWr2Pkt` moves (main chain
-/// return 0x45bc → Loop B return 0x479c). The vendor writer is not
-/// pinned yet (candidates: OnChunkComplete / SetCfg×2 / WrOLAHdr / BPA /
-/// the ComprRun#2 prologue — the Wr2Pkt bookkeeping body itself was
-/// ruled out by disassembly); the transform is identical across all
-/// three observed frames (f1/f2/f3 of `.scratch/wr2pkt_roll.log` +
-/// `.scratch/drive_entry.log`):
-///
-/// ```text
-/// data[0] := acc    commit the pending partial byte at the buffer
-///                   front — it becomes the FIRST byte of the Loop B
-///                   move (the two ENC copies differ by it)
-/// acc := 0          the used bits are discarded
-/// bitpos unchanged  (capture: 1→1, 7→7, 7→7)
-/// write := base+1   drive#2's drains start after the parked byte
-/// desc wo := 0      empty the pending window
-/// ```
-pub fn park_pending_acc(handle: &mut BitBuffer, desc: &mut SrcDesc, data: &mut [u8]) {
-    if let Some(b) = data.first_mut() {
-        *b = handle.acc;
-    }
-    handle.acc = 0;
-    handle.write = desc.base.wrapping_add(1);
-    desc.write_off = 0;
-}
+// The interlude "park" — the handle transform between the frame's two
+// `AxFramerWr2Pkt` moves (main chain return 0x45bc → Loop B return
+// 0x479c). Round 18 DECOMPOSED it into two vendor-verified primitives
+// (`.scratch/wr2pkt_roll.log` + `.scratch/drive_entry.log`, capture
+// identical across f1/f2/f3):
+//
+// 1. The Wr2Pkt#1 **bookkeeping zeroing**: the `buf_move` consumes the
+//    whole pending window (ro → wo), so the bookkeeping's `ro == wo`
+//    branch zeroes both desc offsets and parks the handle at
+//    `read = write = base` (the vendor's c2290/c2294 stores —
+//    `framer_wr2pkt` already models this).
+// 2. **`AxFramerWrOLAHdr`** (0x7280): the tail call
+//    `BitWr_Write(handleA, handleA[3] & 0x7f, 8)` — in the target flow
+//    the mailbox high byte is 0, so the kind byte is 0. The 8-bit
+//    write of value 0 from the parked handle (write = base+0) drains
+//    the pending `acc` into `data[0]` — the parked byte becomes the
+//    FIRST byte of the Loop B move, which is why the two ENC copies
+//    differ by it — and advances `write` past it (base+1). `bitpos`
+//    survives the drain+rewrite cycle (capture: 1→1, 7→7, 7→7).
+//
+// No separate model function is needed: apply the bookkeeping sync
+// (c2290/c2294 → handle read/write) and then `BitBuffer::bitwr_write`
+// with `crate::framing::ola_header`'s (0, 8) — see
+// `roll_replay_enc_out_exact`.
 
 #[cfg(test)]
 mod tests {
@@ -407,7 +405,8 @@ mod tests {
     /// drive#1    comp desc wo=6, data[0..6] = 04 20 80 49 24 92
     /// Wr2Pkt#1   move comp[0..6] → enc[3..9] (wo 3→9); the bookkeeping
     ///            zeroes ro==wo; the handle parks at read=write=base
-    /// park       data[0] := acc(0); write=+1; wo=0; bp preserved
+    /// WrOLAHdr   BitWr_Write(handleA, 0, 8): drains acc(0) into
+    ///            data[0]; write→+1; bp=7 survives
     /// drive#2    data[1..6] = 04 10 09 24 92 (5 drains); wo=6,
     ///            handle {acc=0x40, bp=4, write=+6}
     /// Wr2Pkt#2   move comp[0..6] → enc[9..15] (wo 9→15)
@@ -476,9 +475,17 @@ mod tests {
         handle.read = out1.c2290;
         handle.write = out1.c2294;
 
-        // The interlude park (the drive#2-entry capture: data[0]=acc,
-        // {acc=0, bp=7, write=+1}, desc wo=0).
-        park_pending_acc(&mut handle, &mut comp_desc, &mut data);
+        // The interlude park — the round-18 decomposition: the
+        // bookkeeping zeroing already parked the handle at base (the
+        // ro==wo asserts above), now AxFramerWrOLAHdr: BitWr_Write(
+        // handleA, handleA[3]&0x7f = 0, 8). The 8-bit write of value 0
+        // from write=base+0 drains the pending acc into data[0] and
+        // advances write past it.
+        let ola = ola_header(0);
+        assert_eq!((ola.value, ola.width), (0, 8));
+        handle.bitwr_write(&mut data, ola.value as u32, ola.width as u32);
+        // The drive#2-entry capture: data[0]=acc(0), {acc=0, bp=7,
+        // write=+1}, desc wo=0.
         assert_eq!(data[0], 0x00, "the pending acc parked at the front");
         assert_eq!((handle.acc, handle.bitpos), (0x00, 7));
         assert_eq!(handle.write, DATA_BASE + 1);

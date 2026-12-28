@@ -4171,15 +4171,23 @@ captured the mid-call state the post-run dumps could never show
    the framer write cursor — the round-15z "payload written twice with
    a 1-byte shift" is this, NOT a bufA/bufB roll.
 
-2. **The interlude park** — between the two moves the composer handle
-   undergoes a capture-identical transform (f1/f2/f3):
+2. **The interlude park DECOMPOSED** — between the two moves the
+   composer handle undergoes a capture-identical transform (f1/f2/f3):
    `data[0] := acc; acc := 0; bitpos unchanged; write := base+1;
-   desc wo := 0`. The parked byte becomes the FIRST byte of the Loop B
-   move — the two ENC copies differ by it (f1: acc 0x48 → data[0]).
-   The Wr2Pkt bookkeeping body is ruled out as the writer (disasm
-   0x6d44-0x6d80: offset zeroing + c2290/c2294 sync only); candidates:
-   OnChunkComplete / SetCfg×2 / WrOLAHdr / BPA / the ComprRun#2
-   prologue. Modelled as `replay::park_pending_acc`.
+   desc wo := 0`. It is TWO vendor-verified primitives, not a mystery
+   writer: (a) the Wr2Pkt#1 **bookkeeping zeroing** — the `buf_move`
+   consumes the whole pending window (ro → wo), so the `ro == wo`
+   branch zeroes both desc offsets and parks the handle at
+   `read = write = base` (`framer_wr2pkt` already models this; the
+   c2290/c2294 stores at 0x6d7c/0x6de4 verified against the mirror's
+   old-value-rule reading); (b) **`AxFramerWrOLAHdr`** (0x7280) — the
+   tail call `BitWr_Write(handleA, memub(handleA+3) & 0x7f, 8)`; in
+   the target flow the mailbox high byte is 0, so the 8-bit write of
+   value 0 from the parked handle (write = base+0) drains `acc` into
+   `data[0]` — the parked byte becomes the FIRST byte of the Loop B
+   move (the two ENC copies differ by it; f1: acc 0x48 → data[0]) —
+   and advances `write` past it; `bitpos` survives the drain+rewrite
+   cycle (capture: 1→1, 7→7, 7→7).
 
 3. **The drive-entry trace (0xb390)**: 7 hits = f0:1 + f1:2 + f2:2 +
    f3:2 — f0 runs ONE drive through the Loop B site only (its
@@ -4188,7 +4196,15 @@ captured the mid-call state the post-run dumps could never show
    frame: f0/f1 {acc=0x10, bp=4}, f2/f3 {acc=0x4, bp=2}. Every drive
    writes 43 bits on the current image (f1: +0→+5/+1→+7 drains; f2/f3:
    +0→+6/+1→+6) — the old-image caseG3's 64-bit shape does NOT carry
-   over; the drive fixtures need re-capture on the 294-flip image.
+   over. The drive-INPUT re-capture landed (`.scratch/drive_entry2.log`
+   — the probe's argv[2] mode dumps the C+0x60 code matrix, the pred
+   fields, the gw symbol window, the record block and the accumulators
+   per hit): code matrix [0x10, 0×7] (the structural front is
+   unchanged), m22d4/m22d8 = 0 (the old 5/5 came from the 0x9ad0
+   quirk perturbing the RQS entry stores), strats = 6, the band record
+   all-zero (the TRUK gain gate never arms at [C+0x21bc]=0), and
+   cnt_21b4 counting down 9,9,8,7,6,5,4 per drive (f0d1, f1d1, f1d2,
+   f2d1, f2d2, f3d1, f3d2).
 
 4. **The finalize** (round 15x confirmed directly): the only hit-#7→
    FINAL delta is enc[1]: 0x12→0x81 (the WrPadding write); the 0x80
@@ -4204,12 +4220,16 @@ captured the mid-call state the post-run dumps could never show
 
 The roll is now replayed BYTE-EXACT in the mirror:
 `replay::tests::roll_replay_enc_out_exact` (the 16-byte steady-state
-packet: reserved + 0x81 + Begain + 6B drive#1 + park + 5B drive#2 +
-0x80 marker) and `roll_replay_f0_single_move` (f0's 9-byte packet) run
-the captured states through the mirrored `framer_wr2pkt` +
-`park_pending_acc`. Remaining for the full session: the park's vendor
-writer, the carry-chain source (the Begain in-flight state per frame),
-and the current-image drive-input fixtures.
+packet: reserved + 0x81 + Begain + 6B drive#1 + parked acc + 5B
+drive#2 + 0x80 marker) and `roll_replay_f0_single_move` (f0's 9-byte
+packet) run the captured states through the mirrored `framer_wr2pkt`
++ the bookkeeping sync + the `ola_header`-shaped 8-bit write (the park
+decomposition — no separate model function). Remaining for the full
+session: the current-image drive fixture verification (the re-captured
+inputs vs the mirror's 43-bit payload), the carry-chain source (the
+Begain in-flight state per frame), and the wo-sync invariant (desc wo
+= write−base at every Wr2Pkt entry — the drain-sync or the flush that
+establishes it is not yet pinned).
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 

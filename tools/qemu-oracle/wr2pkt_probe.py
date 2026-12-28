@@ -273,6 +273,33 @@ def run(s, proc, max_stops):
         enc = memread(ENC_OUT, 32)
         print(f"   data: {words_hex(dat, 4)}")
         print(f"   enc : {words_hex(enc, 8)}")
+        # The GRice_C10 drive inputs (meaningful at the 0xb390 hits —
+        # the round-18 re-capture on the 294-flip image): the code
+        # matrix at C+0x60, the pred fields, the gw symbol window, the
+        # band record and the two accumulators.
+        def hx(ws):
+            return " ".join(f"{(w & 0xffffffff):08x}" for w in (ws or []))
+        cm = memread(C + 0x60, 32)
+        nb = memread(C + 4, 4)
+        c21b4 = memread(C + 0x21B4, 4)
+        c22c8 = memread(C + 0x22C8, 32)  # sym window + m22d4/m22d8/w22dc
+        gates = memread(C + 0x22F4, 8)
+        strats = memread(C + 0x231C, 4)
+        w2324 = memread(C + 0x2324, 8)
+        accs = memread(C + 0x2A10, 4)   # acc2a10 + smp2a18 (u64 pairs)
+        recs = memread(C + 0x2344, 47)
+        print(f"   drive: nb={nb[0] if nb else -1} "
+              f"c21b4={c21b4[0] if c21b4 else -1} cm={hx(cm)}")
+        print(f"          c22c8={hx(c22c8)}")
+        print(f"          gates={hx(gates)} "
+              f"strats={(strats[0] & 0xff) if strats else -1:#04x} "
+              f"w2324={hx(w2324)}")
+        if accs and len(accs) >= 4:
+            a = (accs[0] & 0xFFFFFFFF) | ((accs[1] & 0xFFFFFFFF) << 32)
+            s = (accs[2] & 0xFFFFFFFF) | ((accs[3] & 0xFFFFFFFF) << 32)
+            print(f"          acc2a10={a:#x} smp2a18={s:#x}")
+        nz = [(i, v & 0xFFFFFFFF) for i, v in enumerate(recs or []) if v]
+        print(f"          rec nz={nz}")
         sys.stdout.flush()
         if stops >= max_stops:
             break
