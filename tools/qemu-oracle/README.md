@@ -4902,6 +4902,27 @@ framing are all witness-exact.
     code region grows past it — the records region dump (rec1b10 nz)
     already shows the growth.
 
+25. **The strategy-mask cascade at the operating point — single
+    writer, mirror table validated (round 20)**. The Z2 watchpoint
+    on C+0x21e0 (0x46AC8) during the COMP=480 run caught every
+    writer: **one pc, 0xc5d0** (the tail region c540-c6a8 the mirror
+    already models), seven writes for the seven Process calls:
+
+    | call | written value | FT at entry |
+    |---|---|---|
+    | f0 call 1 | 0xe | 0x11 |
+    | f0 call 2 | **0x1c0** | **0x10** (the only 0x10) |
+    | f1-f3 calls | 0xe ×5 | 0x11 |
+
+    — exactly matching the mirror's mode-switch table
+    (`0x10 => 0x1c0`, `0x11 => 0xe`) and the post-frame dumps (f0
+    flag=0x1c0, f1-f3 flag=0xe). The FT byte's 0x10 visit is a
+    frame-0 transition (whatever sets the mode for f0's second call
+    does not persist). **The cascade model is validated at the
+    operating point** — the witness test needs only the per-call
+    input maps (`.scratch/op480_witness_ref.txt`: hit-1 full state +
+    cwbuf 512 words) and the hit-2 diff expectations (point 24).
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
