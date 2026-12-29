@@ -14,3 +14,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 jni = "0.22"
+aptx-pwcodec = { path = "../aptx-pwcodec" }

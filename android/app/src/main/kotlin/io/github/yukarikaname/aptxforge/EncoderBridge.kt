@@ -24,9 +24,36 @@ internal object EncoderBridge {
     @JvmStatic
     external fun abiVersion(): Int
 
-    /** Capability bitmask (bit 0 = probe surface only). */
+    /** Capability bitmask (bit 0 = probe, bit 1 = encode session). */
     @JvmStatic
     external fun capabilities(): Int
+
+    /**
+     * Create an encode session; returns a native handle (0 = failure).
+     *
+     * Sessions are STATEFUL and single-threaded: one per audio stream,
+     * freed with [sessionFree]. The handle is an opaque native pointer
+     * (64-bit platforms).
+     */
+    @JvmStatic
+    external fun sessionNew(): Long
+
+    /** Free a session handle (0 is a no-op). */
+    @JvmStatic
+    external fun sessionFree(handle: Long)
+
+    /**
+     * Push one PCM slot into the session: [pcm] = stereo-interleaved
+     * s16 (960 samples = 480 frames = 10 ms @ 48 kHz completes one
+     * slot), [out] receives the A2DP media packets (16 bytes each;
+     * size `out` for at least one packet).
+     *
+     * Returns the number of packets written (0 while the slot is still
+     * filling) or a negative error code (-1 null handle, -2 bad input
+     * / output buffer). Errors are return codes, not exceptions.
+     */
+    @JvmStatic
+    external fun sessionPush(handle: Long, pcm: ShortArray, out: ByteArray): Int
 
     /**
      * Load the encoder library once. Returns its [probe] line, or `null` when

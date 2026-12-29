@@ -4621,6 +4621,34 @@ framing are all witness-exact.
     the COMP-scale sweep. Then: S24 re-plant + pump re-witness +
     AxCWBuf_Reset's 20-byte conversion decode.
 
+16. **E2-2: the state[0x38] writer = BPA itself; the client-word4
+    contract fixed — the output is still the operating point (round
+    20)**. The Z2 watchpoint at state+0x38 (0x44038) caught the
+    writer: **`aptXEncode_BitPoolAdjust` (0x3ab8)** —
+    `memh(state+0x2c+0xc)` at 0x3c8c, the BPA budget output
+    (`mpyi>>10` scaled, the **0xbb81=48001 guard against state[0x30]**
+    at 0x3c44-0x3c58, floor-clamped to 8). Observed tiers per frame:
+    0x256 / 0x50 / 0x7a8 (598/80/1960) with the driver-default
+    state[0x30]=0; the r26 clamp ladder shows 0x50/0x5c/0x5d (80/92/93)
+    tiers.
+
+    The **C4_CW4 knob** (client word4 = -0x60, the module's ch0
+    value) then proved the contract divergence at runtime:
+    `state[0x30] = 0xffffffa0` lands via aptX3Encode_Create (the
+    0x49a8 mapping), the 48001 guard flips to its REAL branch, and
+    `state[0x38]` becomes **0x5c (92)** — the real producer tier,
+    below the allocator's 0x87 (135) gate (the driver-default budget
+    was above it). The RQS type bytes at 0x207c read 6 (outA) / 8
+    (outB) — WPI loop-2 dispatch accepts both.
+
+    **The output is UNCHANGED**: FINAL `04008100 24498020 10040092
+    80922409`, code matrix `[0x10, 0×7]` — the allocator gate flip
+    does not move the degenerate 8-word band-0 chunk. The contract is
+    now producer-exact on this axis; the remaining levers are the
+    sample FORMAT (S24/S32 re-plant + pump re-witness — the module
+    rejects 16-bit) and the operating point (COMP-scale cap sweep
+    with the drain path). E2-2 = necessary, not sufficient.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
