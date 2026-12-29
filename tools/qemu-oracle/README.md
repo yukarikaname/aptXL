@@ -4872,6 +4872,36 @@ framing are all witness-exact.
     evolution — the sizes in QuantBufs (cwbuf/ops/wb windows) need a
     review against 480-word frames before the test lands.
 
+24. **The operating-point per-call output structure (round 20, the
+    diff method)**. The Z0 probe at 0xc894 is impossible (0xc894
+    sits mid-packet with the 0xc890 call — the round-19 packet-head
+    quirk), so the per-call output comes from DIFFING consecutive
+    0xc890 captures (intra-frame the two calls have no pump between
+    them — io[4] constant — so each diff = one Process call's output
+    + the tail):
+
+    - **the pump words are INVARIANT across the calls** — no
+      write-back into cwbuf[20..] intra-frame at the operating point
+      (the baseline's write-back shape does not apply here);
+    - the per-call output = **rsw22f4[0] code words** (0 → 2 → 0x10
+      → 2 …) + **the record region growing/rotating triples** (one
+      (0xf4,8,−1) triple at f0 call 1, two at call 2, three at f1
+      call 1, shifted from f1 call 2 on) + **cwbuf-head bookkeeping
+      pairs at words [0..7]** — the (0x18,−0x17) / (0x24,−0xb) /
+      (0xc,−0x23) patterns, zeroed at frame boundaries;
+    - hits 5→6→7 diff ZERO — the slot pattern repeats, the pump
+      rewrites identical words (consistent with the point-23
+      two-slot read).
+
+    The witness implication: the operating-point steady test asserts
+    the rsw/records/cwbuf-head evolution, not the cwbuf write-back —
+    a different output contract from the baseline witness, and the
+    mirror's Process must be run against the hit-1 input map (the
+    ctl21/ctrs/cap/rsw captures) with the hit-2 diff as the expected
+    output. The rsw dump window (4 words) may need widening if the
+    code region grows past it — the records region dump (rec1b10 nz)
+    already shows the growth.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
