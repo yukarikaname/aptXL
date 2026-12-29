@@ -4810,6 +4810,39 @@ framing are all witness-exact.
       the tooling, the tables themselves never committed) + the
       multi-band Process wiring.
 
+22. **The route-split reading was WRONG — the runs never left the
+    mirrored GRice route (round 20, the in_asm correction)**. The
+    CMFB probes (Z0 at 0x5f60 and at the 0xc838 call packet, both
+    EMPTY) plus the new `QEMU_INASM` TB-translation log resolve it:
+
+    - the TB right after the 0xc768 mode check is **0xc76c — the
+      fall-through (the GRice pump count)**: the `!= 0x10` branch
+      was NEVER taken at runtime, i.e. `FT & ~1 == 0x10` holds
+      during every ComprRun of the COMP=480 runs;
+    - **no TB at 0x5f60 was ever translated** — the analysis filter
+      never executed (only `CmfbPRPDAnalysis_Create` @0x6264 — which
+      sets the ring fields 0x848/0x84c/0x854 — and `GetCoefs`
+      @0x5f40 ran at init; a second Create TB at 0x6298 with R1=1
+      suggests a two-instance/two-table init);
+    - therefore the dump's `FT=2` is NOT the encode mode: the
+      encode TAIL's SetCfg chain (0x45b0-0x45ec, session 5f)
+      overwrites [C+0x12a5] AFTER the encode — the post-run dumps
+      read the tail artifact. The E2-4/E2-5 "CMFB route" reading is
+      retracted.
+
+    **The corrected reading — and it is the good news**: the
+    COMP≥240 runs (200+ B real multi-band payloads, cap/N=960, 8-9
+    band types live, mask cascade 0xe instead of 0x1c0) all ran on
+    the **GRice/Lossless route — the one the mirror already
+    covers**. The real-audio operating point of the MIRRORED route
+    is reachable through the existing knobs; the CMFB analysis
+    filter stays unmirrored and unreached (its init state is now
+    captured for completeness). Next: capture the full operating-
+    point state (the COMP=480 dumps — band geometry, the mask
+    cascade, cwbuf/N=960 accounting with the io[4] overshoot the
+    fake io[8] hides), upgrade the mirror witness to it, then the
+    packetization mapping.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
