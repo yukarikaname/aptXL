@@ -4962,6 +4962,42 @@ framing are all witness-exact.
     (0x3a7a0/0x38010 — the workbuf region) from a DIFFERENT
     descriptor; the next capture iteration reads that source.
 
+27. **axBlock_R3_FIX decoded structurally — every primitive is
+    ALREADY mirrored (round 20)**. The function (0x8694, 291
+    packets) is ORCHESTRATION, not a new kernel. Its call graph:
+
+    ```text
+    axBlock_R3_FIX(C, C, ws_staging, wb_mem, band, variant):
+      record[variant] fields (C+0x1b60/64/68 + variant·0xd4 — the
+        (0xf4, 8, −1) triples) → writes at r16+0x26c8/cc/d0
+      20-word copy: sample row → ws+0x4f38 (the WsSlot::C commit
+        region — workbuf+0x4f38, the [C+0x2a20] pointer + 0x4f38)
+      axFixPredictor_findBestPredictor
+      AxR3Quantizer_Setup
+      memcpy
+      AxBlockR3Q            ← run_block_r3q (blockr3q.rs) — MIRRORED
+      divsi3 ×4 (the scaling chain)
+      AxR3Quantizer_DeltaWarmup / DeltaUpdate
+        ← R3Quantizer::{delta_warmup, delta_update} — MIRRORED
+      AxBlockR3Q (second)   ← MIRRORED
+    ```
+
+    And `find_best_predictor` / `find_best_predictor_costs`
+    (trukfix.rs) already mirror the predictor search. **The missing
+    piece is purely the wiring** — an `ax_block_r3_fix` in the
+    mirror composing the existing primitives in this order, with
+    the variant-indexed record read and the 20-word row→ws+0x4f38
+    copy. The witness path is now fully defined: wire R3FixV1/V2
+    (the r5=variant sixth argument), re-capture the ws staging
+    (desc8/descC source), then `steady_op480_witness`.
+
+    The argument map, pinned from the dispatch stubs + the RQS
+    prologue + the C08Run call sites: RQS(r0=wb_mem-side, r1=C,
+    r2=desc[8]/[0xc] ws staging, r3=strategy, r4=band) with
+    r16=r2, r17=r4, r18=r0, r19=r1 inside; the s1/s2 stubs tail-jump
+    `axBlock_R3_FIX(r0=r19=C, r1=r19, r2=r16=ws, r3=r18, r4=r17=band,
+    r5=variant)`.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
