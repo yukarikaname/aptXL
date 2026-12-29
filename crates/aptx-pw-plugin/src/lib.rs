@@ -145,7 +145,8 @@ mod plugin {
         // [mid, MSB] little-endian — the sign comes with them.
         let src_bytes = unsafe { core::slice::from_raw_parts(src, consumed) };
         let mut pcm: Vec<i16> = Vec::with_capacity(frames * 2);
-        for f in src_bytes.chunks_exact(6) {
+        for fi in 0..frames {
+            let f = &src_bytes[fi * 6..fi * 6 + 6];
             for ch in [0usize, 3] {
                 pcm.push(i16::from_le_bytes([f[ch + 1], f[ch + 2]]));
             }

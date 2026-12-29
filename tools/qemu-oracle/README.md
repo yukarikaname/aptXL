@@ -4684,6 +4684,38 @@ framing are all witness-exact.
     cap sweep with the drain path) is the remaining lever to real
     packet sizes.
 
+18. **E2-4: the COMP=1920 sweep with S24 produces REAL multi-band
+    audio output — but on the CMFB route (round 20)**. With the full
+    contract stack (C4_S24 + C4_CW4=-0x60 + C4_COMP=1920 +
+    C4_COMP2=51), the old "catastrophic" throttle story inverts:
+
+    - **The output is real entropy-coded audio**: the OUT region
+      carries 200+ nonzero bytes with the 0x55555/0xaaaaaa Rice /
+      Golomb alternation of genuine coded samples — no 16-byte stub;
+    - the operating point is full-scale: cap/N fields
+      `st32b0/b4 = 0x3c0 (960)`, chunkthr `0x780 (1920)`; the payload
+      counters come ALIVE (c2264=0x53e, c2268=0x8a2 — the data-region
+      written/pending counts, zero in every degenerate run);
+    - **multi-band quantization ran**: rqs outA/outB carry 11/32
+      nonzero words (+0x2084..0x20a0 — the per-band strategy slots for
+      ~8 bands);
+    - **but the mode left the lossless route**: the FT byte
+      [C+0x12a5] reads **2** — `mode & ~1 != 0x10` → the ComprRun
+      0xc800 CMFB/8-band path (previously "not mirrored"), and the
+      band types fall back to the 1/3 family (stratB=3 ∈ the WPI
+      {3,8} pass mask). The CheckConfig mode cascade (r19 =
+      [C+0x129c]−3 = 48, r17 = ((48·64)/1920)>>10 = 0, p1 on
+      state[0x3c]) computed a mode arg of 2 for this parameter pair.
+
+    Reading: the encoder DOES produce real frames at the real
+    operating point — the open question is now which (COMP, COMP2)
+    pair (a) keeps FT=0x10 (the verified GRice/Lossless route) while
+    growing the cap, or (b) whether the CMFB route IS the shipped
+    "aptX Adaptive" form and belongs in the mirror as its own target.
+    Next: the COMP sweep (8…1920 at COMP2=51, watching the FT byte +
+    cap together), and the mode-cascade decode (CheckConfig 0x38d8's
+    branches under the real parameter pair).
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
