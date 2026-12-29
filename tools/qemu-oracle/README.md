@@ -4774,6 +4774,42 @@ framing are all witness-exact.
     shippable Adaptive product: the CMFB route is what real
     Adaptive headsets negotiate.
 
+21. **The CMFB analysis stage — extraction done, static decode at
+    its limit; the empirical capture is next (round 20)**.
+
+    - **The LUT resolves**: `cmfbAnlysFilterCoeffsLUT` @0x10000
+      (.data.rel.ro, 8 bytes) = the TWO TABLE POINTERS
+      {`CMFB_PRPD_Proto_Sym_256Tap_50PcOL` @0xd510 (1024 B),
+      `..._128Tap_...` @0xd910 (512 B)} — a table-of-tables, not
+      coefficients.
+    - The prototype tables' raw data is NOT a plain palindromic
+      array: 256Tap opens with small integers (9, 6, 39, 4, 2,
+      -88, -3, -13, …), 128Tap with (25743, 16212, 58634, …) —
+      no i32/i16 palindromic reading of the full spans. The storage
+      layout is interleaved/polyphase or transform-domain (the
+      "50PcOL" = 50%-overlap layout hint).
+    - **The runners decode structurally** (both tiny):
+      `CmfbAnalysis_RunPrototypeFilter_256tap/128tap` (0x62cc/
+      0x6340) produce 16 outputs each; per output 17/9 MACs
+      (`r1:0 -= mpy(r4,r5)`, 32×32→64) over TWO pointer streams
+      advancing in PARALLEL at stride 0x40 words with a constant
+      offset (count·4) between them, rewind biases -0x3bc/-0x1bc,
+      then `AxConvergentRoundS32` + `<<6` scale per output. The
+      stride-64 parallel-stream addressing is the polyphase/
+      subband-interleave layout — opaque statically.
+    - **Single entry**: ComprRun's CMFB branch calls
+      `CmfbPRPDAnalysisFilter8Bands` at **0xc838** (the only call
+      site; the runners + `CmfbPRPD_RunDCT2_N8` are reached
+      indirectly inside).
+    - **Next (empirical)**: the Z0 probe at 0x5f60 (or the 0xc838
+      call site) in CMFB mode (C4_COMP=480 + the S24/CW4 contract)
+      captures the analysis arguments + the subband state writes —
+      the runtime data resolves the addressing semantics the static
+      pass cannot. Then the mirror: the analysis stage (caller-
+      injected tables per the repo rule — extraction documented for
+      the tooling, the tables themselves never committed) + the
+      multi-band Process wiring.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
