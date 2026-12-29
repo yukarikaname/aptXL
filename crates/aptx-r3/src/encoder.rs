@@ -23,19 +23,25 @@
 //! the encoder, so frame N+1's Begain sees frame N's drive#2 residue
 //! (the capture: f2 exits {acc=0x40, bp=4} → f3's Begain flushes it
 //! to a whole byte → GetUnRead = 8 → the overlap route → the same
-//! carry {0x4, 2}) — no seeded state anywhere but the entry residual
-//! and the caller-driven quantize front.
+//! carry {0x4, 2}) — no seeded state anywhere but the entry residual;
+//! the quantize front is COMPUTED (round 19, see below).
 //!
-//! # The caller-driven quantize front (documented gap)
+//! # The quantize front — COMPUTED (round 19)
 //!
-//! The code matrix / pred fields / Begain header values are
-//! [`FrameInputs`] — the PCM front (io ring → [`crate::compr_run::
-//! pump_copy`] → CWBuf → C08Run quantize → the code write-back) is
-//! mirrored piecewise ([`crate::process::compressor_process`],
-//! [`crate::compr_run`]) but its end-to-end wiring on real PCM is not
-//! capture-verified yet, so the executor takes the front's products
-//! as inputs. The f0 transient (Loop B only, the 9-byte packet) is
-//! likewise out of scope — the replay fixtures pin it.
+//! The PCM front (io ring → [`crate::compr_run::pump_copy`] → CWBuf →
+//! C08Run quantize → the code write-back) is chained by
+//! [`crate::front::QuantFront`]: one 0x780-byte ring slot in → the
+//! code matrix out, through the witness-pinned pump + Process. The
+//! executor's [`FrameInputs`] still takes the front's products as
+//! inputs (the low-level API), but the product chain feeds them from
+//! `QuantFront::run_frame` — see
+//! [`tests::steady_encoder_pcm_front_to_packets`]: planted PCM →
+//! front → frame chain → the vendor FINAL packet stream, no
+//! caller-supplied code matrix anywhere. The producer-side pred
+//! countdowns (`d1_cnt`/`d2_cnt`) stay capture inputs (their
+//! decrement points are not yet pinned per drive), and the f0
+//! transient (Loop B only, the 9-byte packet) is likewise out of
+//! scope — the replay fixtures pin it.
 //!
 //! Every constant below is capture-verified (the 294-flip image,
 //! `.scratch/*.log`); the vendor FINAL of the steady route is
@@ -461,5 +467,103 @@ mod tests {
             (0x40, 4),
             "the f3 residue"
         );
+    }
+
+    /// The FULL PCM→A2DP chain (round 19): the planted ramp ring →
+    /// the computed quantize front ([`crate::front::QuantFront`] —
+    /// pump → Process → the code write-back) → the frame chain → the
+    /// vendor's FINAL packet stream. No caller-supplied code matrix
+    /// anywhere: the drive consumes what the front computed.
+    #[test]
+    fn steady_encoder_pcm_front_to_packets() {
+        use crate::front::QuantFront;
+
+        const RING_BASE: i32 = 0x52000;
+        const ENC_BASE: i32 = 0x5E000;
+        const DATA_BASE: i32 = 0x473C0;
+
+        // The oracle driver's planted PCM (the ramp restarts per
+        // 0x780-byte slot = 480 words).
+        let mut ring = [0i32; 4 * 480];
+        for (j, slot) in ring.iter_mut().enumerate() {
+            let w = j % 480;
+            let lo = (2 * w * 0x61) & 0xFFFF;
+            let hi = ((2 * w + 1) * 0x61) & 0xFFFF;
+            *slot = ((lo | (hi << 16)) as u32) as i32;
+        }
+        let mut front = QuantFront::new();
+
+        // The shared capture inputs (the steady route — invariant
+        // across frames; only the code matrix + the countdown move).
+        let gates = [0x10i32, 0];
+        let strats = [6u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        let rec0 = [0i32; REC_WORDS];
+        let empty: &[i32] = &[];
+        let recs: [&[i32]; 2] = [&rec0[..], empty];
+        let chunk_table = [(0i32, 1i32); CHUNK_TABLE_LEN];
+
+        let mut enc = SteadyFrameEncoder::new(ENC_BASE, DATA_BASE, 0xA38);
+        // The f2 entry capture: the composer residue {acc=0, bitpos=6}.
+        enc.composer.acc = 0x0;
+        enc.composer.bitpos = 6;
+
+        // Frame f2: ring slot 2, the drive countdown 7/6.
+        let p2 = front
+            .run_frame(&ring, RING_BASE, RING_BASE + 2 * 0x780)
+            .expect("front f2");
+        assert_eq!(p2.code[..8], [0x10, 0, 0, 0, 0, 0, 0, 0], "the f2 matrix");
+        let inp2 = FrameInputs {
+            begain_desc: SrcDesc {
+                base: ENC_BASE,
+                read_off: 0,
+                write_off: 0,
+                x: 0x800,
+            },
+            sdesc_base: DATA_BASE,
+            gate: 1,
+            c29fc: 1,
+            ft: 0x10,
+            type_byte: 0,
+            h29c8: 8,
+            field: 0x10,
+            count: 8,
+            stride: 1,
+            code: &p2.code,
+            gates: &gates,
+            strats: &strats,
+            sym: &sym,
+            table: &table,
+            recs: &recs,
+            chunk_table: &chunk_table,
+            m22d4: 0,
+            m22d8: 0,
+            d1_cnt: 7,
+            d1_w22dc: 0,
+            d2_cnt: 6,
+            d2_w22dc: 0,
+        };
+        let run = enc.run_frame(&inp2).expect("frame f2");
+        assert_eq!(run.d1.u1.wrapping_sub(run.d1.u4), 43, "drive#1 bits");
+        assert_eq!(run.packet, WANT, "the f2 FINAL");
+
+        // Frame f3: ring slot 3, the countdown 5/4 — the front + the
+        // Begain residue both chain automatically.
+        let p3 = front
+            .run_frame(&ring, RING_BASE, RING_BASE + 3 * 0x780)
+            .expect("front f3");
+        assert_eq!(p3.code[..8], [0x10, 0, 0, 0, 0, 0, 0, 0], "the f3 matrix");
+        let inp3 = FrameInputs {
+            d1_cnt: 5,
+            d2_cnt: 4,
+            code: &p3.code,
+            ..inp2
+        };
+        let run3 = enc.run_frame(&inp3).expect("frame f3");
+        assert_eq!(run3.packet, WANT, "the f3 FINAL");
+
+        assert_eq!(front.frames(), 2);
+        assert_eq!((enc.session.drives(), enc.session.frames()), (4, 2));
     }
 }
