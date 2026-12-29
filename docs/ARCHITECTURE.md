@@ -610,11 +610,11 @@ so — unlike the entropy chain — it has no clean pure-function slice; each
 piece below is a multi-round mirror. Map (size, role):
 
 * `AxFramerBegain` (`0x6f30`, 836 B; 3 callers in `aptX3Encode`) — the
- frame opener. **Short form decoded, mirrored and vendor-verified**
- (§5.3, `tools/validate_framerbegain` + `tools/validate_bitwrwrite`);
- the long (buffer-management / overlap) paths are call-log-documented
- and classified, pending the `BufMoveWithLimit` / `BitBufferMove`
- mirrors. It copies 28 B from its `r2` arg to `framer+0xc`, sets up
+ frame opener. **Short form + the overlap-continuation route decoded,
+ mirrored and vendor-verified** (§5.3, `tools/validate_framerbegain`
+ + `tools/validate_bitwrwrite` + `tools/validate_bitbuffermove`); the
+ buffer-management / zero-fill paths are call-log-documented and
+ classified. It copies 28 B from its `r2` arg to `framer+0xc`, sets up
  the bit buffer (`AxBitBuffer_SetBuf`), **reserves the buffer's first
  byte** (`framer[0xa0]` = the pre-increment wp — the store reads the
  old `r3` of its packet; the `framer+0x78` handle snapshot captures
@@ -636,10 +636,19 @@ piece below is a multi-round mirror. Map (size, role):
  so the exit `Flush` never drains on this path (the carry is handed
  on, not flushed), it only syncs `desc.write_off`. Path selection:
  `r27 = unread >> 3` vs `r2 = r26 − (r26 >> 2)` with
- `r26 = desc[3] − acc_in − framer[4]` (buffer management), then
- `unread == 0` selects the short form; buffer management always
- mutates `r20` to `(unread mod 8) − 24` → the `0x7148` sub-path
- (`BitWr_Write` width-0 no-op + `BitBufferMove(frame, composer, 7)`).
+ `r26 = desc[3] − desc[2] − framer[4]` (buffer management — the
+ `0x6f6c` load reads the OLD `r18` = the arg3 descriptor, so it is
+ `desc[2]`, NOT `framer[0x30]`; the Rf2 fixture pair pins it), then
+ `unread == 0` selects the short form; `unread != 0` (the internal
+ flush byte-aligns it → always ≥ 8) selects the overlap-continuation
+ route: the `0x7140` slot store `acc = (type << 6) & 0xff` (no
+ setbit) + the overlap `BitWr_Write(r2'+1, bit_length(r2'+1))`
+ ENTERING at `bitpos = 7 − width` (the `0x7198` store is same-group
+ with the `0x718c` call and commits before the callee reads), then
+ the `BitBufferMove` stitch + the gated header → the in-vivo f2/f3
+ carry {0x4, 2}. Buffer management always mutates `r20` to
+ `(unread mod 8) − 24` → the `0x7148` sub-path (`BitWr_Write` width-0
+ no-op + `BitBufferMove(frame, composer, 7)`).
 * `AxWritePadding` (`0x7294`, 108 B) — **dead code (no callers)**: no
  PLT/direct call or jump references it, and `AxFramerWrPadding` (4
  callers) implements the same run-length padding inline. Do **not**
@@ -865,19 +874,21 @@ real vendor code under qemu with synthetic fixtures:
  the exit `Flush` → **the exit Flush never drains** (carry handed
  on, not flushed); exit bookkeeping zeroes `composer[0x2268/0x226c]`
  and copies `*composer[0x229c]` to `[0x2290]/[0x2294]`.
- * **Path selection**: buffer management (`r27 > r2`,
- `r26 = desc[3] − acc_in − framer[4]`) mutates `r20` to
- `(unread mod 8) − 24` → always the `0x7148` sub-path (a
+ * **Path selection**: buffer management (`r27 > r2` AND
+ `r26 − 3 ≤ r27`, `r26 = desc[3] − desc[2] − framer[4]`) mutates
+ `r20` to `(unread mod 8) − 24` → always the `0x7148` sub-path (a
  `BitWr_Write` width-0 no-op, `framer[0x34] = 7`,
  `BitBufferMove(frame, composer, 7)`, then the `framer[0x40]`-vs-wp
  epilogue gate in the fixture's topology). Without buffer management,
- `unread == 0` → short form; `unread != 0` → the `0x7140`/`0x7150`
- continuation sub-paths (the `0x7140` one writes `BitWr_Write(r1,
- r2_loop)` + `BitBufferMove` and *does* fall through to the header
- write when the gate allows). The long paths need the
- `BufMoveWithLimit` (`0xd144`, 116 B) / `BitBufferMove` (`0x7760`,
- 656 B) mirrors — the next framing slices; until then the mirror
- classifies them (`FramerBegainOut::Long`) instead of guessing.
+ `unread == 0` → short form; `unread != 0` → the overlap-continuation
+ route — MIRRORED (`FramerBegainOut::Overlap`): the `0x7140`
+ sub-path (`BitWr_Write(r2'+1, bit_length(r2'+1))` ENTERING at
+ `bitpos = 7 − width` + `BitBufferMove` + the gated header — the
+ `Rf2c6a0d800e0`/`Rf2c4a40d800e0` fixtures reproduce the in-vivo
+ f2/f3 carry {0x4, 2} + stitch bytes byte-exact). The `0x7150`
+ zero-fill sub-path (needs `r2' ≥ 127`) and the buffer-management
+ route remain classified (`FramerBegainOut::Long`) instead of
+ guessed.
  **`BufMoveWithLimit` is since mirrored and vendor-verified 9/9**
  (`tools/validate_bufmovewithlimit`): the limit guard
  (`(limit+1)` unsigned `> 0x801` → `0x800a`; `-1` = no-limit
@@ -894,10 +905,13 @@ real vendor code under qemu with synthetic fixtures:
  `dst.acc = src_byte << dst.bitpos`, `dst.bitpos` constant, unsigned
  `read < write` guard), and the partial-acc merge + same-group src
  reset. The `stitch1` variant reproduces the `Rlong8d64` full-run
- bytes exactly (including the fixture's in-place overlap artifact).
- What remains for the long paths: wiring these into
- `framer_begain` once the real buffer topology is driven (the
- orchestration stage), plus `AxFramerBuildExtendedPacket`.
+ bytes exactly (including the fixture's in-place overlap artifact —
+ the real-mode fixture aliases ONE buffer for both handles, so the
+ stitch reads its own writes; the in-vivo route has separate
+ DATA/ENC_OUT buffers and the mirror takes them separately).
+ What remains for the long paths: the buffer-management + zero-fill
+ routes — the overlap route is WIRED (`FramerBegainOut::Overlap`,
+ the `Rf2` fixtures).
  `AxFramerWr2Pkt` is since mirrored and vendor-verified 6/6 (the
  §5.3 entry above; `tools/validate_framerwr2pkt`).
 
@@ -930,11 +944,11 @@ absolute. Two cross-findings the 7-variant matrix pinned:
  reads the POST-move `framer[0x14]` (the descriptor alias) — the
  `0x6d84` read sits after the `0x6d24` call.
 
-What remains for the framing layer: the `AxFramerBegain` long paths'
-end-to-end drive (the primitives are all mirrored; the real buffer
-topology comes with the orchestration stage).
- * Mirrored as `aptx_r3::framing::framer_begain` (short form +
- classification); emitted tests: 19 BitBuffer variants + 5
+What remains for the framing layer: the `AxFramerBegain`
+buffer-management / zero-fill routes (the overlap route is mirrored +
+wired; the primitives are all vendor-verified).
+ * Mirrored as `aptx_r3::framing::framer_begain` (short + overlap +
+ classification); emitted tests: 19 BitBuffer variants + 8
  framer fixtures, all green.
 
 ### 5.4 Bit-exact validation harness — technique verified (2026-12-22)
@@ -1401,18 +1415,25 @@ the 295-flip image where the 0x9ad0 packet-start quirk still
 perturbed the RQS entry stores. Per-frame OUT0: f0 `0x85108100`,
 f1 `0x82108100`, f2/f3 `0x04008100`.
 
-**The Begain carry chain — HALF resolved**: the carry (the composer
-handle seed at drive#1) depends on `GetUnRead` AFTER the Begain-entry
-flush. f0/f1 park fresh/parked ({acc=0, bp=8}, read==write) →
-GetUnRead=0 → the SHORT path, and the mirror reproduces the captured
-carry {acc=0x10, bp=4} exactly (pre-occupy {0x20, bp5} + the 9-bit
-header V = h29c8>>3 = 1 → drain 0x20, carry 0001<<4 = 0x10 — pinned
-by `replay::tests::begain_front_localization`). f2/f3: the previous
-frame's drive#2 exits {acc=0, bp=6} with the handle parked → the
-Begain flush DRAINS the partial acc (write→+1) → GetUnRead = 8 → the
-LONG overlap/continuation path (0x7148) → the captured carry
-{acc=0x4, bp=2} comes from the un-mirrored overlap machinery (needs
-the 0x7140-0x71f0 disassembly + a Begain-time framer-state capture).
+**The Begain carry chain — FULLY resolved (round 18)**: the carry
+(the composer handle seed at drive#1) depends on `GetUnRead` AFTER
+the Begain-entry flush. f0/f1 park fresh/parked ({acc=0, bp=8},
+read==write) → GetUnRead=0 → the SHORT path, and the mirror
+reproduces the captured carry {acc=0x10, bp=4} exactly (pre-occupy
+{0x20, bp5} + the 9-bit header V = h29c8>>3 = 1 → drain 0x20, carry
+0001<<4 = 0x10 — pinned by `replay::tests::begain_front_localization`).
+f2/f3: the previous frame's drive exits {acc=0, bp=6} / {acc=0x40,
+bp=4} (the in-vivo capture) → the Begain flush DRAINS the residue to
+a whole byte (write→+1) → GetUnRead = 8 → the overlap-continuation
+route — now MIRRORED (`FramerBegainOut::Overlap`): the overlap
+prefix `BitWr_Write(2, 2)` ENTERS at bitpos = 7−width = 5 →
+{0x10, 3}; the `BitBufferMove` stitch merges the flushed byte's top
+3 bits into the prefix byte (f2 0x10 / f3 0x12 — the capture's
+enc[1] = 0x12 confirms); the 9-bit header V = h29c8>>3 = 1 from bp=3
+→ the captured carry **{acc=0x4, bp=2}** — `Rf2c6a0d800e0` /
+`Rf2c4a40d800e0` fixture-exact (the arg3 desc capture `desc[2] = 0`
+— `.scratch/begain_desc.log`; the write-pointer ledger closes:
+short exits +2, overlap exits +3).
 
 ## 6. Repo layout
 

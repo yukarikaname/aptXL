@@ -4287,10 +4287,72 @@ insensitive with the zero record).
      overlap machinery. Mirroring it needs the 0x7140-0x71f0
      disassembly + a Begain-time framer-state capture.
 
-Remaining for the full session: the long-path carry mirror (f2/f3),
-and the pump copy addressing (the caller-supplied offsets until the
-pump-time CWBuf watchpoint lands). The wo-sync invariant is resolved
-(see point 6 — the PointerUpdate desc store).
+8. **The Begain-entry capture (`.scratch/begain_entry.log` — the
+   probe at 0x6f30, r31=0x4540 = the feed path's Begain#2 call site)
+   decoded the prologue, captured the arg3 descriptor, and MIRRORED
+   the f2/f3 path (the `Rf2` fixtures + `FramerBegainOut::Overlap`).
+   The prologue:
+   `memcpy(framer+0xc, arg3, 28)` at 0x6f54 — the framer desc is
+   copied from the CALLER's third argument inside Begain (the f0
+   residual desc reads zero because the probe dumps pre-copy); then
+   SetBuf(handle, framer+0xc, desc[3]−framer4), the byte reservation
+   (wp+1), the snapshot memcpy, and `Flush(composer+0x2280)` +
+   `GetUnRead` at 0x6fa8/0x6fb0. The arg3 capture (probe extension:
+   `memread(r2, 28)` at the 0x6f30 hits — `.scratch/begain_desc.log`)
+   is IDENTICAL for all four frames:
+   `{0x5e000, 0, 0, 0x800, 0x1000, 0x40000, 1}` — **desc[2] = 0**
+   (the framer+0xc residual's 0x800 write_off is an in-frame sync
+   artifact, NOT the arg3 value). Per-frame entry state (capture):
+   - f0: framer desc/handle all-zero (pre-copy), composer {acc=0,
+     bitpos=8, read==write} → flush no-op → GetUnRead=0 → SHORT.
+   - f1: framer handle write=+2 (f0's exit), composer {acc=0,
+     bitpos=8} → GetUnRead=0 → SHORT (the captured carry {0x10,4} ✓).
+   - f2: write=+2, composer {acc=0, bitpos=6} (2 used bits);
+     f3: write=+3, composer {acc=0x40, bitpos=4} (4 used bits = 4).
+     The Begain flush DRAINS the residue to a whole byte (write→+1)
+     → GetUnRead = 8 (the flush byte-aligns — a nonzero unread is
+     always a multiple of 8).
+   - **The long path decoded + fixture-verified** (`Rf2c6a0d800e0` /
+     `Rf2c4a40d800e0` — the real-mode harness with the composer
+     handle seeded to the drive residue): r22 = desc[3] − **desc[2]**
+     (the 0x6f6c load reads the OLD r18 = arg3 — the same-packet
+     old-value rule; the fixture pair proves it: desc[2] ALONE flips
+     the buffer-management branch — 0x800 → BufMoveWithLimit path,
+     0 → skip) → r26 = 0x800, r2 = 0x600 ≥ r27 = 1 → NO buffer
+     management → 0x70e4: r2' = 1, p0 = false; the 0x70fc bitpos=5
+     store COMMITS via the stale-predicate quirk (the fused 0x6fc8
+     branch leaves p0 = !cmp.gt(r27,r2) = true — the route condition
+     itself), the 0x7108 acc store does NOT (new p0 = false) →
+     0x7110: value = r2'+1 = 2, width = bit_length(2) = 2 (r7 = 1 ≤
+     6 — the 0x7150 zero-fill theory is DEAD: it needs r2' ≥ 127) →
+     the 0x7140 jump: slot store acc = (type<<6)&0xff = 0; the
+     0x7134/0x7194/0x7198 chain sets framer[0x34] = 7 − width and is
+     SAME-GROUP with the 0x718c call — it COMMITS BEFORE the callee
+     reads (the reservation/snapshot rule), so the overlap
+     BitWr_Write(framer, 2, 2) ENTERS at bp = 7−width = 5 →
+     {acc=0x10, bp=3} (Rlong8d64 — width 4 → bp 3, drains 0x44 — is
+     the mechanism proof) → 0x71a4 (unread≠0):
+     **BitBufferMove stitch-merge**: framer acc byte | (composer
+     flushed byte >> 5): f2 0x10|0x00 = 0x10, f3 0x10|0x02 = 0x12
+     (0x40>>5) — the capture's enc[1] = 0x12 (f3) confirms; acc :=
+     flush<<3 (byte-truncated → 0); composer read++ (consumed);
+     framer wp++ (in-vivo 0x5e001) → 0x71bc gate (spare 0x5e800 >
+     wp 0x5e002) → header BitWr_Write(framer, V=1, 9) from bp=3:
+     the 3-bit head 000 drains byte 0x00 (in-vivo 0x5e002 → write
+     +3 = the f3-entry capture ✓), the 000001 remainder places at
+     <<2 = **0x4**, bp = 2 → carry **{0x4,2}** ✓ → composer[0x2288]/
+     [0x228c]; {0,8} reset + the exit Flush no-op.
+   - **The write-pointer ledger closes**: SetBuf re-inits write =
+     base+desc[2] = base each frame; SHORT exits at +2 (reservation
+     + header drain), OVERLAP exits at +3 (…+ the stitch byte) — the
+     capture's f1/f2-entry +2 and f3-entry +3 match exactly.
+
+Remaining for the full session: the pump copy addressing (the
+caller-supplied offsets until the pump-time CWBuf watchpoint lands)
+and the public session API — the Begain carry chain now COMPUTES
+(`FramerBegainOut::Overlap`, the `Rf2` fixtures) so the frames chain
+without seeded carries. The wo-sync invariant is resolved (see point
+6 — the PointerUpdate desc store).
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 

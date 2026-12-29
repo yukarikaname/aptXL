@@ -247,6 +247,7 @@ def run(s, proc, max_stops):
         pc = w[41] if len(w) > 41 else 0
         r0 = w[0] if w else 0
         r1 = w[1] if len(w) > 1 else 0
+        r2 = w[2] if len(w) > 2 else 0
         r31 = w[31] if len(w) > 31 else 0
         stops += 1
         print(f"== hit #{stops}: pc={pc:#x} r31={r31 & 0xffffffff:#x} "
@@ -268,6 +269,21 @@ def run(s, proc, max_stops):
               f"type={extra[1] & 0xff if len(extra) > 1 else -1:#x} "
               f"c29fc={extra[2] & 0xff if len(extra) > 2 else -1:#x} "
               f"gate={extra[3] & 0xff if len(extra) > 3 else -1:#x}")
+        # The Begain-entry fields (meaningful at the 0x6f30 hits): ft
+        # (C+0x12a5) + the framer[0x0..0x8] window (the gate bytes +
+        # framer[4]) — the long-path carry mirror needs the exact
+        # Begain-time framer state (desc.x/acc_in/framer4/ft).
+        ftb = memread(C + 0x12A5, 4)
+        fw = memread(FRAMER, 8)
+        print(f"   ft={ftb[0] & 0xff if ftb else -1:#04x} "
+              f"framer0_8={words_hex(fw, 2)}")
+        # The Begain arg3 descriptor (r2 at the 0x6f30 entry): the
+        # 28-byte src desc the prologue memcpy's into framer+0xc — the
+        # long-path branch inputs are desc[2]/desc[3] (r26 = desc[3] -
+        # acc_in - framer[4]; the buffer-mgmt compare uses desc[3]).
+        if pc == 0x6F30:
+            ad = memread(r2 & 0xFFFFFFFF, 28)
+            print(f"   arg3(desc): {words_hex(ad, 7)}")
         # data region head + ENC_OUT head
         dat = memread(DATA, 16)
         enc = memread(ENC_OUT, 32)

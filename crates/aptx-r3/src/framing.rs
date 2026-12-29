@@ -556,9 +556,13 @@ pub enum FramerBegainPath {
     /// Short form: `unread == 0` and no buffer management — the header is
     /// written and the in-flight carry is reported.
     Short,
-    /// Buffer management or an overlap continuation (`unread != 0`).
-    /// Needs the `BufMoveWithLimit` / `BitBufferMove` mirrors (not yet
-    /// landed); the vendor call sequences are recorded in
+    /// Overlap continuation (`unread != 0`, no buffer management): the
+    /// composer's flushed byte is stitch-copied into the frame stream and
+    /// the variable-width overlap prefix precedes the header — the
+    /// in-vivo f2/f3 route, mirrored (the `Rf2` fixtures).
+    Overlap,
+    /// Buffer management or the `0x7150` zero-fill sub-path — not
+    /// mirrored; the vendor call sequences are recorded in
     /// `tools/validate_framerbegain/README.md`.
     Long,
 }
@@ -581,15 +585,13 @@ pub struct FramerBegainIn {
     pub gate: u8,
     /// `framer[0x4]`.
     pub framer4: i32,
-    /// `framer[0x30]` at entry — the frame handle's accumulator word
-    /// (feeds `r22`/`r26`, not the write itself: `SetBuf` zeroes it).
-    pub acc_in: i32,
-    /// The 28-byte source descriptor (`r2`).
+    /// The 28-byte source descriptor (`r2`). `desc.write_off` feeds the
+    /// buffer-management gate (`r22 = desc.x − desc.write_off` — the
+    /// `0x6f6c` load reads the OLD `r18` = the arg3 descriptor, pinned
+    /// by the `Rf2` fixture pair). The composer handle itself is the
+    /// [`framer_begain`] `composer` argument (the vendor flushes +
+    /// reads it inside the call).
     pub desc: SrcDesc,
-    /// `GetUnRead(composer handle)` — the caller flushes the composer
-    /// bit buffer first (the vendor's `0x6fa8` `Flush` + `0x6fb0`
-    /// `GetUnRead` on `composer+0x2280`); `0` selects the short path.
-    pub unread: i32,
     /// `composer[0x12a5]` — the FT byte.
     pub ft: u8,
     /// `composer[0x12b4]` — the type byte.
@@ -602,12 +604,13 @@ pub struct FramerBegainIn {
 }
 
 /// Output of the `AxFramerBegain` mirror. The `Long` variant carries only
-/// the pre-branch state (everything up to `0x6fc8` is path-independent).
+/// the pre-branch state (the unmirrored buffer-management / zero-fill
+/// routes bail out before any frame-buffer write).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FramerBegainOut {
     /// Short form: header written (when gated), carry + exit state.
     Short {
-        /// `framer[0x18] = r26 + acc_in` (`0x6f84`, pre-branch).
+        /// `framer[0x18] = desc.x − framer4` (`0x6f84`, pre-branch).
         framer18: i32,
         /// `framer[0xa0]` — the *pre*-increment write pointer (points at
         /// the reserved first buffer byte; the old-value rule, see the
@@ -625,9 +628,28 @@ pub enum FramerBegainOut {
         /// (`0x7244`–`0x7250`); `composer[0x2268]`/`[0x226c]` are zeroed.
         composer_base: i32,
     },
-    /// Buffer-management / overlap path: pre-branch state only.
+    /// Overlap-continuation route (the in-vivo f2/f3 path, the `Rf2`
+    /// fixtures): the composer's flushed byte(s) are stitch-copied into
+    /// the frame stream, the variable-width overlap prefix precedes the
+    /// header — the same exit shape as [`FramerBegainOut::Short`].
+    Overlap {
+        /// `framer[0x18] = desc.x − framer4`.
+        framer18: i32,
+        /// `framer[0xa0]` — the *pre*-increment write pointer.
+        reserved_wp: i32,
+        /// The `framer[0x78..0xa0]` snapshot.
+        snapshot: BitBuffer,
+        /// The final frame handle after the exit `Flush` + reset.
+        handle: BitBuffer,
+        /// The carry copied to `composer[0x2288]`/`[0x228c]` — the f2/f3
+        /// capture pins `{acc=0x4, bitpos=2}`.
+        carry: FramerBegainCarry,
+        /// `composer[0x2290]`/`[0x2294]` = `*composer[0x229c]`.
+        composer_base: i32,
+    },
+    /// Buffer-management / zero-fill path: pre-branch state only.
     Long {
-        /// `framer[0x18] = r26 + acc_in`.
+        /// `framer[0x18] = desc.x − framer4`.
         framer18: i32,
         /// `framer[0xa0]` — the reserved write pointer.
         reserved_wp: i32,
@@ -639,10 +661,11 @@ pub enum FramerBegainOut {
 /// Mirror of `AxFramerBegain` (`0x6f30`, 836 bytes) — the frame opener.
 ///
 /// It opens one frame's bit buffer: `SetBuf` from the 28-byte descriptor,
-/// reserves the buffer's first byte, snapshots the handle, reads the
-/// composer bit buffer's unread count, writes the 9-bit header (gated on
-/// `framer[0x2] == 1`), and hands the in-flight partial byte to the next
-/// phase via `composer[0x2288]`/`[0x228c]`. Every rule below is
+/// reserves the buffer's first byte, snapshots the handle, flushes the
+/// composer bit buffer (the previous frame's drive residue), writes the
+/// overlap prefix + 9-bit header (gated on `framer[0x2] == 1`), and hands
+/// the in-flight partial byte to the next phase via
+/// `composer[0x2288]`/`[0x228c]`. Every rule below is
 /// vendor-verified under qemu by `tools/validate_framerbegain` (real
 /// bit-buffer functions + PLT logging trampolines; see
 /// `docs/ARCHITECTURE.md` §5.3):
@@ -654,19 +677,44 @@ pub enum FramerBegainOut {
 ///   while the handle snapshot captures the *post*-increment wp (the
 ///   `handle[0x14]` store is same-group with the snapshot call and
 ///   commits before the callee reads) — both vendor-verified.
-/// * **Path selection**: `r26 = desc.x − acc_in − framer4`;
-///   `r2 = r26 − (r26 >> 2)` (arithmetic); `r27 = unread >> 3`.
-///   `r27 > r2` → buffer management (long). Else `unread != 0` → the
-///   overlap/continuation machinery (long: `0x7140`/`0x7150` sub-paths,
-///   or the `0x7148` sub-path when buffer management ran — in which case
-///   `r20` becomes `(unread mod 8) − 24`, always selecting `0x7148`).
-///   Only `unread == 0` with no buffer management is the short form.
-/// * **Short-form header state** (`0x70fc` + the `0x7104` packet):
-///   `bitpos = 5` (three bits pre-occupied) and
-///   `acc = 0x20 | ((type_byte << 6) & 0xff)`. The `0x7108` accumulator
-///   store shares its execution group with the taken `0x7104` jump and
-///   still commits — verified by the call log (the header byte carries
-///   the `011` prefix of `acc = 0x60`).
+/// * **Path selection**: `r22 = desc.x − desc.write_off` (the `0x6f6c`
+///   load reads the OLD `r18` = the arg3 descriptor — the same-packet
+///   old-value rule; the `Rf2` fixture pair pins it: `desc[2]` ALONE
+///   flips the buffer-management branch); `r26 = r22 − framer4`;
+///   `r2 = r26 − (r26 >> 2)` (arithmetic); `r27 = unread >> 3` with
+///   `unread` = the POST-FLUSH `GetUnRead(composer)` — the vendor
+///   flushes inside the call at `0x6fa8`, so a nonzero `unread` is
+///   always ≥ 8. Buffer management runs iff `r27 > r2` AND `r26 − 3 ≤
+///   r27` (not mirrored — the in-vivo route has `desc[2] = 0` →
+///   `r26 = desc.x ≫ r27`). `unread == 0` → short form; else → the
+///   overlap-continuation route (`r2' = r27 ∈ 1..=126`; `r2' ≥ 127` →
+///   the `0x7150` zero-fill sub-path, not mirrored).
+/// * **Short form** (`unread == 0`): `0x70fc` commits `bitpos = 5`
+///   (the same-packet store reads the PRE-cmp predicate — the fused
+///   `0x6fc8` branch leaves `p0 = !cmp.gt(r27, r2)` = true exactly on
+///   the no-buffer-management routes); `0x7104` jumps to `0x71a0`;
+///   `0x71a4` jumps to `0x71c0` — no stitch. `0x7108` commits
+///   `acc = 0x20 | ((type_byte << 6) & 0xff)` (fresh `p0 = (r2' ==
+///   0)`, the group store with the taken jump). The header writes
+///   from `bitpos = 5` → the captured f0/f1 carry `{0x10, 4}`.
+/// * **Overlap form** (the in-vivo f2/f3 route — `Rf2c6a0d800e0` /
+///   `Rf2c4a40d800e0`, the `.scratch/begain_desc.log` arg3 capture
+///   `desc[2] = 0`): no preamble jump; the `0x7140` jump's slot store
+///   commits `acc = (type_byte << 6) & 0xff` (NO setbit), and the
+///   `0x7134`/`0x7194`/`0x7198` chain sets `framer[0x34] = 7 − width`
+///   — a same-group store that COMMITS BEFORE the `0x718c` callee
+///   reads the handle (the reservation/snapshot rule), so the overlap
+///   prefix `BitWr_Write(r2' + 1, bit_length(r2' + 1))` ENTERS at
+///   `bitpos = 7 − width` (the trampoline logs it: Rf2 width 2 → 5,
+///   Rlong8d64 width 4 → 3). `0x71a4` falls through → [`bit_buffer_move`]
+///   stitch-copies the composer's flushed byte(s) into the frame stream
+///   (the merge ORs the source byte's top `8 − bitpos` bits into `acc`,
+///   writes the merged byte at the write pointer, `acc = byte <<
+///   bitpos`); the `0x71bc` epilogue gate (`spare >u wp`) admits the
+///   header. The header write from `bitpos = 5 − width` produces the
+///   captured f2/f3 carry `{0x4, 2}` (9-bit `V = h29c8 >> 3 = 1`: the
+///   3-bit head `000` drains a whole byte, the `000001` remainder
+///   places at `<< 2`).
 /// * **Header writes** (`0x71c0` gate): Lossless (`clrbit(ft,0) == 0x10`)
 ///   → one 9-bit write of `h29c8 >> 3` (logical). Otherwise → a 1-bit
 ///   write of 1, then a 9-bit write of `h29c8` unshifted (the `0x71f0`
@@ -679,12 +727,17 @@ pub enum FramerBegainOut {
 ///   it only syncs `desc.write_off`. Finally `composer[0x2268]`/`[0x226c]`
 ///   are zeroed and `composer[0x2290]`/`[0x2294]` get `*composer[0x229c]`.
 ///
-/// The `0x7134` `.new`-scope quirk (a later packet reads the predicate's
-/// pre-cmp value) and the long-path `BitBufferMove` data movement are
-/// documented in the probe README; they only affect the long paths.
-pub fn framer_begain(inp: &FramerBegainIn, buf: &mut [u8]) -> FramerBegainOut {
-    // 0x6f64–0x6f78: r22 = desc.x − acc_in; r26 = r22 − framer4.
-    let r22 = inp.desc.x.wrapping_sub(inp.acc_in);
+pub fn framer_begain(
+    inp: &FramerBegainIn,
+    buf: &mut [u8],
+    composer: &mut BitBuffer,
+    composer_buf: &mut [u8],
+) -> FramerBegainOut {
+    // 0x6f64–0x6f78: r22 = desc.x − desc.write_off (the 0x6f6c load
+    // reads the OLD r18 = the arg3 descriptor — the same-packet
+    // old-value rule; pinned by the Rf2 fixture pair, where desc[2]
+    // ALONE flips the buffer-management branch); r26 = r22 − framer4.
+    let r22 = inp.desc.x.wrapping_sub(inp.desc.write_off);
     let r26 = r22.wrapping_sub(inp.framer4);
     // 0x6f7c: SetBuf(handle = framer+0x28, desc = the framer+0xc copy).
     // The 0x6f84 framer[0x18] store is same-group with the SetBuf call
@@ -695,8 +748,9 @@ pub fn framer_begain(inp: &FramerBegainIn, buf: &mut [u8]) -> FramerBegainOut {
     let mut fdesc = inp.desc;
     fdesc.x = fdesc.x.wrapping_sub(inp.framer4);
     let mut handle = BitBuffer::set_buf(&fdesc);
-    // 0x6f84: framer[0x18] = r26 + acc_in.
-    let framer18 = r26.wrapping_add(inp.acc_in);
+    // 0x6f84: framer[0x18] = r26 + desc.write_off (= desc.x − framer4 —
+    // the SetBuf spare; the Rf4d32 fixture pins the same-group commit).
+    let framer18 = r26.wrapping_add(inp.desc.write_off);
     // 0x6f90–0x6fa0: reserve the first buffer byte + snapshot. Two
     // packet subtleties, both vendor-verified (Rshort: framer[0xa0] =
     // 0x2200 while snapshot.write = 0x2201):
@@ -714,13 +768,19 @@ pub fn framer_begain(inp: &FramerBegainIn, buf: &mut [u8]) -> FramerBegainOut {
     let reserved_wp = setbuf_wp;
     handle.write = setbuf_wp.wrapping_add(1);
 
-    // 0x6fc0–0x6fc8: the buffer-management gate (r27 = unread >> 3,
-    // arithmetic; r2 = r26 − (r26 >> 2)).
-    let r27 = inp.unread >> 3;
+    // 0x6fa8: the vendor's Flush of the composer handle — the previous
+    // frame's drive residue drains to composer_buf as a whole byte (the
+    // post-flush unread is then a multiple of 8).
+    let _ = composer.flush(composer_buf);
+    // 0x6fb0: GetUnRead(composer handle).
+    let unread = composer.get_unread();
+    // 0x6fc0–0x6fc8 + 0x6fcc/0x6fd0: the buffer-management gate —
+    // r27 = unread >> 3 (arithmetic), r2 = r26 − (r26 >> 2); the move
+    // runs iff r27 > r2 AND r26 − 3 ≤ r27 (the Rlong fixtures; not
+    // mirrored — the in-vivo route has desc[2] = 0 → r26 = desc.x).
+    let r27 = unread >> 3;
     let r2 = r26.wrapping_sub(r26 >> 2);
-    // 0x70e4/0x71a4: the short form additionally requires unread == 0
-    // (unread 1..7 leaves r20 != 0 → the BitBufferMove continuation).
-    if r27 > r2 || inp.unread != 0 {
+    if r27 > r2 && r26.wrapping_sub(3) <= r27 {
         return FramerBegainOut::Long {
             framer18,
             reserved_wp,
@@ -728,13 +788,60 @@ pub fn framer_begain(inp: &FramerBegainIn, buf: &mut [u8]) -> FramerBegainOut {
         };
     }
 
-    // Short form.
-    // 0x70fc: bitpos = 5 — three bits pre-occupied at the header's head.
-    handle.bitpos = 5;
-    // 0x7100/0x7108: acc = setbit((type_byte << 6) & 0xff, 5) — the
-    // group store commits with the taken 0x7104 jump (verified).
-    let r4 = ((inp.type_byte as i32) << 6) & 0xff;
-    handle.acc = (r4 | 0x20) as u8;
+    let overlap = unread != 0;
+    if overlap {
+        // The overlap-continuation route (the in-vivo f2/f3 path; the
+        // Rf2 fixtures + the begain_desc.log arg3 capture). The flush
+        // byte-aligned the composer → r2' = unread >> 3 ≥ 1.
+        let r2p = unread >> 3;
+        if r2p >= 127 {
+            // 0x7138 → 0x7150: the zero-fill sub-path — not mirrored.
+            return FramerBegainOut::Long {
+                framer18,
+                reserved_wp,
+                snapshot,
+            };
+        }
+        // 0x7110: the shift loop computes width = bit_length(r2' + 1)
+        // (r7 = width − 1 ≤ 6 → no zero-fill).
+        let value = r2p.wrapping_add(1);
+        let width = 32 - value.leading_zeros();
+        // 0x7140: the jump's slot store commits acc = (type << 6) &
+        // 0xff (r4 from 0x70f8 — NO setbit on this route).
+        handle.acc = ((inp.type_byte as i32) << 6 & 0xff) as u8;
+        // 0x7134/0x7194/0x7198: r3 = width + 1, then framer[0x34] =
+        // 8 − r3 = 7 − width — and the 0x7198 store is same-group with
+        // the 0x718c call, COMMITTING BEFORE the callee reads the
+        // handle (the reservation/snapshot rule): the overlap write
+        // ENTERS at bitpos = 7 − width, NOT the short route's 5.
+        // Pinned by the trampoline entry states: Rf2 (width 2 → 5) +
+        // Rlong8d64 (width 4 → 3). width = 7 → bitpos 0 → the write's
+        // drain-first quirk applies.
+        handle.bitpos = (7 - width) as u8;
+        handle.bitwr_write(buf, value as u32, width);
+        // 0x71a4: unread != 0 → no jump → the stitch copy. The 0x71bc
+        // epilogue gate (spare >u the post-stitch wp) — pre-computed;
+        // gate-off exits at 0x7254 without carry-out (not fixtured in
+        // vivo: spare = base + desc.x is far ahead of the frame head).
+        if (handle.spare as u32) <= (handle.write.wrapping_add(r2p) as u32) {
+            return FramerBegainOut::Long {
+                framer18,
+                reserved_wp,
+                snapshot,
+            };
+        }
+        bit_buffer_move(&mut handle, composer, buf, composer_buf);
+    } else {
+        // Short form: 0x70fc commits bitpos = 5 (the same-packet store
+        // reads the PRE-cmp predicate; the fused 0x6fc8 branch left p0
+        // = !cmp.gt(r27, r2) = true on these routes); 0x7104 jumps to
+        // 0x71a0; 0x71a4 (unread == 0) jumps to 0x71c0 — no stitch.
+        // 0x7100/0x7108: acc = setbit((type_byte << 6) & 0xff, 5) —
+        // the group store commits with the taken 0x7104 jump.
+        handle.bitpos = 5;
+        let r4 = ((inp.type_byte as i32) << 6) & 0xff;
+        handle.acc = (r4 | 0x20) as u8;
+    }
 
     // 0x71c0: the header gate.
     if inp.gate == 1 {
@@ -764,13 +871,24 @@ pub fn framer_begain(inp: &FramerBegainIn, buf: &mut [u8]) -> FramerBegainOut {
     handle.bitpos = 8;
     handle.flush(buf);
 
-    FramerBegainOut::Short {
-        framer18,
-        reserved_wp,
-        snapshot,
-        handle,
-        carry,
-        composer_base: inp.composer_sdesc_base,
+    if overlap {
+        FramerBegainOut::Overlap {
+            framer18,
+            reserved_wp,
+            snapshot,
+            handle,
+            carry,
+            composer_base: inp.composer_sdesc_base,
+        }
+    } else {
+        FramerBegainOut::Short {
+            framer18,
+            reserved_wp,
+            snapshot,
+            handle,
+            carry,
+            composer_base: inp.composer_sdesc_base,
+        }
     }
 }
 
@@ -1293,26 +1411,43 @@ mod vendor_framerbegain {
         // Generated by `tools/validate_framerbegain/frmbeg_probe.py emit <so>`:
         // vendor AxFramerBegain outputs (real bit-buffer functions +
         // PLT logging trampolines) for the R-variant fixtures.
-        // Rshort: counter=0 desc3=0 ft=0x10
+        // Rshort: counter=0 desc2=0x0 desc3=0x0 cbitpos=8 cacc=0x0 ft=0x10 -> Short
         {
             let inp = FramerBegainIn {
                 gate: 1,
                 framer4: 0,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: BASE,
                     read_off: 0,
                     write_off: 0,
                     x: 0,
                 },
-                unread: 0,
                 ft: 0x10,
                 type_byte: 1,
                 h29c8: 0x100,
                 composer_sdesc_base: BASE,
             };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x0,
+                bitpos: 8,
+                read: BASE,
+                write: BASE,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
             let mut buf = [0xCC_u8; 32];
-            let out = framer_begain(&inp, &mut buf);
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
             assert_eq!(
                 buf,
                 [
@@ -1357,26 +1492,43 @@ mod vendor_framerbegain {
                 other => panic!("expected Short, got {other:?}"),
             };
         }
-        // Rnonlossless: counter=0 desc3=0 ft=0x6
+        // Rnonlossless: counter=0 desc2=0x0 desc3=0x0 cbitpos=8 cacc=0x0 ft=0x6 -> Short
         {
             let inp = FramerBegainIn {
                 gate: 1,
                 framer4: 0,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: BASE,
                     read_off: 0,
                     write_off: 0,
                     x: 0,
                 },
-                unread: 0,
                 ft: 0x6,
                 type_byte: 1,
                 h29c8: 0x100,
                 composer_sdesc_base: BASE,
             };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x0,
+                bitpos: 8,
+                read: BASE,
+                write: BASE,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
             let mut buf = [0xCC_u8; 32];
-            let out = framer_begain(&inp, &mut buf);
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
             assert_eq!(
                 buf,
                 [
@@ -1421,26 +1573,43 @@ mod vendor_framerbegain {
                 other => panic!("expected Short, got {other:?}"),
             };
         }
-        // Rlong8: counter=8 desc3=0 ft=0x10
+        // Rlong8: counter=8 desc2=0x0 desc3=0x0 cbitpos=8 cacc=0x0 ft=0x10 -> Long
         {
             let inp = FramerBegainIn {
                 gate: 1,
                 framer4: 0,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: BASE,
                     read_off: 0,
                     write_off: 0,
                     x: 0,
                 },
-                unread: 64,
                 ft: 0x10,
                 type_byte: 1,
                 h29c8: 0x100,
                 composer_sdesc_base: BASE,
             };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x0,
+                bitpos: 8,
+                read: BASE,
+                write: BASE + 8,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
             let mut buf = [0xCC_u8; 32];
-            let out = framer_begain(&inp, &mut buf);
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
             match out {
                 FramerBegainOut::Long {
                     framer18,
@@ -1463,26 +1632,43 @@ mod vendor_framerbegain {
                 other => panic!("expected Long, got {other:?}"),
             };
         }
-        // Rlong1: counter=1 desc3=0 ft=0x10
+        // Rlong1: counter=1 desc2=0x0 desc3=0x0 cbitpos=8 cacc=0x0 ft=0x10 -> Long
         {
             let inp = FramerBegainIn {
                 gate: 1,
                 framer4: 0,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: BASE,
                     read_off: 0,
                     write_off: 0,
                     x: 0,
                 },
-                unread: 8,
                 ft: 0x10,
                 type_byte: 1,
                 h29c8: 0x100,
                 composer_sdesc_base: BASE,
             };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x0,
+                bitpos: 8,
+                read: BASE,
+                write: BASE + 1,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
             let mut buf = [0xCC_u8; 32];
-            let out = framer_begain(&inp, &mut buf);
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
             match out {
                 FramerBegainOut::Long {
                     framer18,
@@ -1505,31 +1691,56 @@ mod vendor_framerbegain {
                 other => panic!("expected Long, got {other:?}"),
             };
         }
-        // Rlong8d64: counter=8 desc3=64 ft=0x10
+        // Rlong8d64: counter=8 desc2=0x0 desc3=0x40 cbitpos=8 cacc=0x0 ft=0x10 -> Overlap
         {
             let inp = FramerBegainIn {
                 gate: 1,
                 framer4: 0,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: BASE,
                     read_off: 0,
                     write_off: 0,
                     x: 64,
                 },
-                unread: 64,
                 ft: 0x10,
                 type_byte: 1,
                 h29c8: 0x100,
                 composer_sdesc_base: BASE,
             };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x0,
+                bitpos: 8,
+                read: BASE,
+                write: BASE + 8,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
             let mut buf = [0xCC_u8; 32];
-            let out = framer_begain(&inp, &mut buf);
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
+            // The alias fixture: the vendor's stitch
+            // reads its own writes (one R_HDRBUF); the
+            // mirror's separate buffers match only the
+            // pre-divergence prefix.
+            assert_eq!(&buf[..3], [0xcc, 0x44, 0xe6]);
             match out {
-                FramerBegainOut::Long {
+                FramerBegainOut::Overlap {
                     framer18,
                     reserved_wp,
                     snapshot,
+                    handle,
+                    carry,
+                    composer_base,
                 } => {
                     assert_eq!(framer18, 64);
                     assert_eq!(reserved_wp, 8704);
@@ -1543,30 +1754,58 @@ mod vendor_framerbegain {
                         ),
                         (0, 8, 8704, 8705, 8768),
                     );
+                    assert_eq!(
+                        (
+                            handle.acc,
+                            handle.bitpos,
+                            handle.write,
+                            handle.desc.write_off
+                        ),
+                        (0, 8, 8715, 11),
+                    );
+                    assert_eq!((carry.acc, carry.bitpos), (0, 6),);
+                    assert_eq!(composer_base, BASE);
                 }
-                other => panic!("expected Long, got {other:?}"),
+                other => panic!("expected Overlap, got {other:?}"),
             };
         }
-        // Rf4d32: counter=0 desc3=32 ft=0x10
+        // Rf4d32: counter=0 desc2=0x0 desc3=0x20 cbitpos=8 cacc=0x0 ft=0x10 -> Short
         {
             let inp = FramerBegainIn {
                 gate: 1,
                 framer4: 4,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: BASE,
                     read_off: 0,
                     write_off: 0,
                     x: 32,
                 },
-                unread: 0,
                 ft: 0x10,
                 type_byte: 1,
                 h29c8: 0x100,
                 composer_sdesc_base: BASE,
             };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x0,
+                bitpos: 8,
+                read: BASE,
+                write: BASE,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
             let mut buf = [0xCC_u8; 32];
-            let out = framer_begain(&inp, &mut buf);
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
             assert_eq!(
                 buf,
                 [
@@ -1609,6 +1848,170 @@ mod vendor_framerbegain {
                     assert_eq!(composer_base, BASE);
                 }
                 other => panic!("expected Short, got {other:?}"),
+            };
+        }
+        // Rf2c6a0d800e0: counter=0 desc2=0x0 desc3=0x800 cbitpos=6 cacc=0x0 ft=0x10 -> Overlap
+        {
+            let inp = FramerBegainIn {
+                gate: 1,
+                framer4: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 2048,
+                },
+                ft: 0x10,
+                type_byte: 0,
+                h29c8: 0x8,
+                composer_sdesc_base: BASE,
+            };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x0,
+                bitpos: 6,
+                read: BASE,
+                write: BASE,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
+            let mut buf = [0xCC_u8; 32];
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
+            assert_eq!(composer_buf[0], 0x0, "the flushed residue byte");
+            assert_eq!(
+                buf,
+                [
+                    0xcc, 0x10, 0x0, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+                    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+                    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc
+                ],
+            );
+            match out {
+                FramerBegainOut::Overlap {
+                    framer18,
+                    reserved_wp,
+                    snapshot,
+                    handle,
+                    carry,
+                    composer_base,
+                } => {
+                    assert_eq!(framer18, 2048);
+                    assert_eq!(reserved_wp, 8704);
+                    assert_eq!(
+                        (
+                            snapshot.acc,
+                            snapshot.bitpos,
+                            snapshot.read,
+                            snapshot.write,
+                            snapshot.spare
+                        ),
+                        (0, 8, 8704, 8705, 10752),
+                    );
+                    assert_eq!(
+                        (
+                            handle.acc,
+                            handle.bitpos,
+                            handle.write,
+                            handle.desc.write_off
+                        ),
+                        (0, 8, 8707, 3),
+                    );
+                    assert_eq!((carry.acc, carry.bitpos), (4, 2),);
+                    assert_eq!(composer_base, BASE);
+                }
+                other => panic!("expected Overlap, got {other:?}"),
+            };
+        }
+        // Rf2c4a40d800e0: counter=0 desc2=0x0 desc3=0x800 cbitpos=4 cacc=0x40 ft=0x10 -> Overlap
+        {
+            let inp = FramerBegainIn {
+                gate: 1,
+                framer4: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 2048,
+                },
+                ft: 0x10,
+                type_byte: 0,
+                h29c8: 0x8,
+                composer_sdesc_base: BASE,
+            };
+            // The composer handle seed (the R_HDRBUF-based
+            // scratch sdesc); the mirror flushes it
+            // internally (the vendor's 0x6fa8 Flush).
+            let mut composer = BitBuffer {
+                word0: 0,
+                bitoff: 0,
+                acc: 0x40,
+                bitpos: 4,
+                read: BASE,
+                write: BASE,
+                spare: 0,
+                desc: SrcDesc {
+                    base: BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0,
+                },
+            };
+            let mut composer_buf = [0xCC_u8; 32];
+            let mut buf = [0xCC_u8; 32];
+            let out = framer_begain(&inp, &mut buf, &mut composer, &mut composer_buf);
+            assert_eq!(composer_buf[0], 0x40, "the flushed residue byte");
+            assert_eq!(
+                buf,
+                [
+                    0xcc, 0x12, 0x0, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+                    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+                    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc
+                ],
+            );
+            match out {
+                FramerBegainOut::Overlap {
+                    framer18,
+                    reserved_wp,
+                    snapshot,
+                    handle,
+                    carry,
+                    composer_base,
+                } => {
+                    assert_eq!(framer18, 2048);
+                    assert_eq!(reserved_wp, 8704);
+                    assert_eq!(
+                        (
+                            snapshot.acc,
+                            snapshot.bitpos,
+                            snapshot.read,
+                            snapshot.write,
+                            snapshot.spare
+                        ),
+                        (0, 8, 8704, 8705, 10752),
+                    );
+                    assert_eq!(
+                        (
+                            handle.acc,
+                            handle.bitpos,
+                            handle.write,
+                            handle.desc.write_off
+                        ),
+                        (0, 8, 8707, 3),
+                    );
+                    assert_eq!((carry.acc, carry.bitpos), (4, 2),);
+                    assert_eq!(composer_base, BASE);
+                }
+                other => panic!("expected Overlap, got {other:?}"),
             };
         }
     }

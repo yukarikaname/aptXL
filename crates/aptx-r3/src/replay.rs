@@ -106,24 +106,27 @@ pub fn run_framing_chain(
     pad_consumed: i32,
     pad_new_total: i32,
 ) -> ChainOut {
-    // 1. AxFramerBegain — the frame opener.
+    // 1. AxFramerBegain — the frame opener. The composer handle is the
+    // residue state (fresh {0, 8} in the c=8 flow → the internal flush
+    // is a no-op → unread = 0 → the short form).
     let begain_in = FramerBegainIn {
         gate: framer.gate,
         framer4: framer.framer4,
-        acc_in: framer.acc_in,
         desc: framer.desc,
-        unread: 0, // the short form (the c=8 flow's frames)
         ft: composer.ft,
         type_byte: composer.type_byte,
         h29c8: composer.h29c8,
         composer_sdesc_base: composer.sdesc_base,
     };
-    let begain = framer_begain(&begain_in, framer_buf);
+    let begain = framer_begain(&begain_in, framer_buf, &mut composer.handle, composer_buf);
     framer.reserved_wp = match begain {
-        FramerBegainOut::Short { reserved_wp, .. } => reserved_wp,
-        FramerBegainOut::Long { reserved_wp, .. } => reserved_wp,
+        FramerBegainOut::Short { reserved_wp, .. }
+        | FramerBegainOut::Overlap { reserved_wp, .. }
+        | FramerBegainOut::Long { reserved_wp, .. } => reserved_wp,
     };
-    if let FramerBegainOut::Short { carry, handle, .. } = begain {
+    if let FramerBegainOut::Short { carry, handle, .. }
+    | FramerBegainOut::Overlap { carry, handle, .. } = begain
+    {
         composer.carry = carry;
         // The handle state the payload writes land on.
         composer.handle = handle;
@@ -297,24 +300,31 @@ mod tests {
     #[test]
     fn begain_front_localization() {
         let mut framer_buf = [0u8; 8];
+        let mut composer = BitBuffer::set_buf(&SrcDesc {
+            base: 0x473C0,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        let mut composer_buf = [0u8; 8];
         let begain = framer_begain(
             &FramerBegainIn {
                 gate: 1,
                 framer4: 0,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: 0x5e000,
                     read_off: 0,
                     write_off: 0,
                     x: 8,
                 },
-                unread: 0,
                 ft: 0x10,
                 type_byte: 0,
                 h29c8: 8,
                 composer_sdesc_base: 0x46b4c,
             },
             &mut framer_buf,
+            &mut composer,
+            &mut composer_buf,
         );
         match begain {
             FramerBegainOut::Short {
@@ -344,7 +354,9 @@ mod tests {
                 const VENDOR_B1: u8 = 0x81;
                 assert_ne!(framer_buf[1], VENDOR_B1);
             }
-            FramerBegainOut::Long { .. } => panic!("expected short"),
+            FramerBegainOut::Overlap { .. } | FramerBegainOut::Long { .. } => {
+                panic!("expected short")
+            }
         }
     }
 
@@ -355,24 +367,31 @@ mod tests {
     #[test]
     fn reserved_byte_shift() {
         let mut framer_buf = [0u8; 8];
+        let mut composer = BitBuffer::set_buf(&SrcDesc {
+            base: 0x2000,
+            read_off: 0,
+            write_off: 0,
+            x: 0,
+        });
+        let mut composer_buf = [0u8; 8];
         let begain = framer_begain(
             &FramerBegainIn {
                 gate: 1,
                 framer4: 0,
-                acc_in: 0,
                 desc: SrcDesc {
                     base: 0x1000,
                     read_off: 0,
                     write_off: 0,
                     x: 8,
                 },
-                unread: 0,
                 ft: 0x11,
                 type_byte: 6,
                 h29c8: 0x100,
                 composer_sdesc_base: 0x2000,
             },
             &mut framer_buf,
+            &mut composer,
+            &mut composer_buf,
         );
         match begain {
             FramerBegainOut::Short {
@@ -394,7 +413,9 @@ mod tests {
                 assert_eq!(carry.acc, 0);
                 assert_eq!(framer_buf[1], 0xa2);
             }
-            FramerBegainOut::Long { .. } => panic!("expected short"),
+            FramerBegainOut::Overlap { .. } | FramerBegainOut::Long { .. } => {
+                panic!("expected short")
+            }
         }
     }
 

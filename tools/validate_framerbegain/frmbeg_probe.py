@@ -230,15 +230,36 @@ def real_variant(name):
     counter reaches the 0x7140 fall-through sub-path (no buffer mgmt)."""
     p = {
         "counter": 0,         # composer handle: write_ptr - read_ptr
+        "desc2": 0,           # src_desc[2]
         "desc3": 0,           # src_desc[3]
         "ft": 0x10,
         "type_byte": 0x01,
         "h29c8": 0x100,
         "h29e4": 0x55,
         "framer2": 1,
+        "cbitpos": 8,         # composer handle[0xc] (free capacity)
+        "cacc": 0,            # composer handle[8] (in-flight acc)
     }
     if name == "Rshort":
         pass
+    elif name.startswith("Rf2c"):
+        # The round-18 in-vivo "Begain-after-drives" state (the
+        # 0x6f30 capture hits #3/#4): the composer handle carries the
+        # previous frame's drive residue — <c> = handle[0xc] free
+        # capacity, <a> = handle[8] acc, desc2 == desc3 == <d>. Pins
+        # the post-Flush GetUnRead != 0 sub-path (the 0x71a8
+        # BitBufferMove + overlap write) that produces the f2/f3
+        # carry {0x4, 2}. type=0 / h29c8=8 mirror the capture.
+        #   Rf2c<bitpos>a<acc>d<desc3>[e<desc2>]  (hex; e defaults to d)
+        m = re.match(r"^Rf2c(.*?)a(.*?)d(.*?)(?:e(.*))?$", name)
+        if m is None:
+            return None
+        p["cbitpos"] = int(m.group(1), 16)
+        p["cacc"] = int(m.group(2), 16)
+        p["desc3"] = int(m.group(3), 16)
+        p["desc2"] = int(m.group(4), 16) if m.group(4) else p["desc3"]
+        p["type_byte"] = 0x00
+        p["h29c8"] = 0x8
     elif name.startswith("Rlong"):
         m = re.match(r"^(\d+)(?:d(\d+))?$", name[5:])
         if m is None:
@@ -270,15 +291,16 @@ def build_real_image(so, p):
     handle = composer + 0x2280          # composer bit-buffer handle
     rd = composer + 0x2280 + 0x10       # not used; placeholders below
     # composer handle fields (offsets from handle):
-    #   [0x4]=0  [0x8]=0  [0xc]=8  [0x10]=read_ptr  [0x14]=write_ptr
-    #   [0x1c]=sdesc  [0x0]=0  [0x18]=0  [0x20]=0
+    #   [0x4]=0  [0x8]=cacc  [0xc]=cbitpos  [0x10]=read_ptr
+    #   [0x14]=write_ptr  [0x1c]=sdesc  [0x0]=0  [0x18]=0  [0x20]=0
     comp = {}
     comp[0x12a4 // 4] = (p["ft"] & 0xFF) << 8     # FT byte at 0x12a5
     comp[0x12b4 // 4] = p["type_byte"]            # type byte at 0x12b4
     comp[0x29c8 // 4] = p["h29c8"]
     comp[0x29e4 // 4] = p["h29e4"]
     # handle at 0x2280: word index (0x2280+off)//4
-    comp[(0x2280 + 0xC) // 4] = 8                 # handle[0xc] = 8 (empty)
+    comp[(0x2280 + 0x8) // 4] = p.get("cacc", 0)  # handle[8] = acc
+    comp[(0x2280 + 0xC) // 4] = p.get("cbitpos", 8)  # handle[0xc] free cap
     comp[(0x2280 + 0x10) // 4] = R_HDRBUF         # handle[0x10] = read ptr
     comp[(0x2280 + 0x14) // 4] = R_HDRBUF + p["counter"]  # write ptr
     comp[(0x2280 + 0x1C) // 4] = R_SDESC          # handle[0x1c] = scratch desc
@@ -291,7 +313,7 @@ def build_real_image(so, p):
     fr[0x3C // 4] = 0
     fr[0x40 // 4] = 0x100
     # src28 descriptor: [base, read_off, write_off, x, ...]
-    desc = [R_HDRBUF, 0, 0, p["desc3"], 0, 0, 0]
+    desc = [R_HDRBUF, 0, p.get("desc2", 0), p["desc3"], 0, 0, 0]
     # scratch src_desc for the composer handle: [base, .., .., ..]
     sdesc = [R_HDRBUF, 0, 0, 0, 0, 0, 0]
 
@@ -793,7 +815,44 @@ def read_bytes(sock, addr, count):
 
 
 EMIT_VARIANTS = ["Rshort", "Rnonlossless", "Rlong8", "Rlong1", "Rlong8d64",
-                 "Rf4d32"]
+                 "Rf4d32", "Rf2c6a0d800e0", "Rf2c4a40d800e0"]
+
+# The vendor fixture aliases ONE buffer (R_HDRBUF) for the composer +
+# framer handles, so the stitch copy reads its OWN writes (iteration 2
+# consumes iteration 1's overlap-drained byte). The in-vivo route has
+# separate buffers (DATA vs ENC_OUT) and the mirror takes them
+# separately — for these fixtures only the pre-divergence prefix +
+# the handle/carry state are assertable (the stitch itself is
+# verified by tools/validate_bitbuffermove).
+ALIAS_FIXTURES = {"Rlong8d64"}
+
+
+def expected_route(p):
+    """Replicate the mirror's route dispatch (the vendor branch
+    semantics): the internal flush makes a nonzero post-flush unread a
+    multiple of 8; the buffer-management gate (r27 > r2 AND r26-3 <=
+    r27); the zero-fill bound (r2' >= 127); the 0x71bc epilogue gate
+    (spare = base+desc3-framer4 vs the post-stitch wp = base+desc2+1+
+    r2')."""
+    counter = p["counter"]
+    desc2 = p.get("desc2", 0)
+    desc3 = p["desc3"]
+    framer4 = p.get("framer4", 0)
+    cbitpos = p.get("cbitpos", 8)
+    unread = counter * 8 + (0 if cbitpos == 8 else 8)
+    r26 = desc3 - desc2 - framer4
+    r2 = r26 - (r26 >> 2)
+    r27 = unread >> 3
+    if r27 > r2 and r26 - 3 <= r27:
+        return "Long"
+    if unread == 0:
+        return "Short"
+    r2p = unread >> 3
+    if r2p >= 127:
+        return "Long"
+    if (desc3 - framer4) <= (desc2 + 1 + r2p):
+        return "Long"
+    return "Overlap"
 
 
 def emit_rust(rows):
@@ -814,35 +873,95 @@ def emit_rust(rows):
     L.append("        // PLT logging trampolines) for the R-variant fixtures.")
     for name, p, obs in rows:
         snap = obs["snapshot"]
+        route = expected_route(p)
         L.append(f"        // {name}: counter={p['counter']}"
-                 f" desc3={p['desc3']} ft={p['ft']:#x}")
+                 f" desc2={p.get('desc2', 0):#x} desc3={p['desc3']:#x}"
+                 f" cbitpos={p.get('cbitpos', 8)}"
+                 f" cacc={p.get('cacc', 0):#x} ft={p['ft']:#x}"
+                 f" -> {route}")
         L.append("        {")
         L.append("            let inp = FramerBegainIn {")
         L.append(f"                gate: {p['framer2']},")
         L.append(f"                framer4: {p.get('framer4', 0)},")
-        L.append("                acc_in: 0,")
         L.append("                desc: SrcDesc {")
         L.append("                    base: BASE,")
         L.append("                    read_off: 0,")
-        L.append("                    write_off: 0,")
+        L.append(f"                    write_off: {p.get('desc2', 0)},")
         L.append(f"                    x: {p['desc3']},")
         L.append("                },")
-        L.append(f"                unread: {p['counter'] * 8},")
         L.append(f"                ft: {p['ft']:#x},")
         L.append(f"                type_byte: {p['type_byte']},")
         L.append(f"                h29c8: {p['h29c8']:#x},")
         L.append("                composer_sdesc_base: BASE,")
         L.append("            };")
-        if p["counter"] == 0:
-            L.append("            let mut buf = [0xCC_u8; 32];")
-            L.append("            let out = framer_begain(&inp, &mut buf);")
+        L.append("            // The composer handle seed (the R_HDRBUF-based")
+        L.append("            // scratch sdesc); the mirror flushes it")
+        L.append("            // internally (the vendor's 0x6fa8 Flush).")
+        L.append("            let mut composer = BitBuffer {")
+        L.append("                word0: 0,")
+        L.append("                bitoff: 0,")
+        L.append(f"                acc: {p.get('cacc', 0):#x},")
+        L.append(f"                bitpos: {p.get('cbitpos', 8)},")
+        L.append("                read: BASE,")
+        L.append(f"                write: BASE + {p['counter']},"
+                 if p["counter"] else "                write: BASE,")
+        L.append("                spare: 0,")
+        L.append("                desc: SrcDesc {")
+        L.append("                    base: BASE,")
+        L.append("                    read_off: 0,")
+        L.append("                    write_off: 0,")
+        L.append("                    x: 0,")
+        L.append("                },")
+        L.append("            };")
+        L.append("            let mut composer_buf = [0xCC_u8; 32];")
+        L.append("            let mut buf = [0xCC_u8; 32];")
+        L.append("            let out = framer_begain(")
+        L.append("                &inp, &mut buf, &mut composer, &mut composer_buf);")
+        if route == "Short":
             L.append("            assert_eq!(")
             L.append("                buf,")
             L.append("                [" + ", ".join(f"{b:#x}"
                                                      for b in obs["hdr"]) + "],")
             L.append("            );")
-            L.append("            match out {")
-            L.append("                FramerBegainOut::Short {")
+        elif route == "Overlap":
+            if name in ALIAS_FIXTURES:
+                # The stitch reads its own writes in the aliased
+                # fixture — the mirror matches only the pre-divergence
+                # prefix: [flush/CC, the overlap drain, stitch iter 1].
+                L.append("            // The alias fixture: the vendor's stitch")
+                L.append("            // reads its own writes (one R_HDRBUF); the")
+                L.append("            // mirror's separate buffers match only the")
+                L.append("            // pre-divergence prefix.")
+                L.append("            assert_eq!(&buf[..3], ["
+                         + ", ".join(f"{b:#x}" for b in obs["hdr"][:3])
+                         + "]);")
+            else:
+                # hdr[0] is the composer flush byte (the vendor aliases
+                # ONE buffer); hdr[1..3] the stitch merge + header drain.
+                L.append('            assert_eq!(composer_buf[0],'
+                         f' {obs["hdr"][0]:#x}, "the flushed residue byte");')
+                want = [0xCC] + list(obs["hdr"][1:3]) + [0xCC] * 29
+                L.append("            assert_eq!(")
+                L.append("                buf,")
+                L.append("                [" + ", ".join(f"{b:#x}" for b in want)
+                         + "],")
+                L.append("            );")
+        L.append("            match out {")
+        L.append(f"                FramerBegainOut::{route} {{")
+        if route == "Long":
+            L.append("                    framer18,")
+            L.append("                    reserved_wp,")
+            L.append("                    snapshot,")
+            L.append("                } => {")
+            L.append(f"                    assert_eq!(framer18, {obs['framer18']});")
+            L.append(f"                    assert_eq!(reserved_wp, {obs['framer_a0']});")
+            L.append("                    assert_eq!(")
+            L.append("                        (snapshot.acc, snapshot.bitpos,"
+                     " snapshot.read, snapshot.write, snapshot.spare),")
+            L.append(f"                        ({snap[2] & 0xFF}, {snap[3] & 0xFF},"
+                     f" {snap[4]}, {snap[5]}, {snap[6]}),")
+            L.append("                    );")
+        else:
             L.append("                    framer18,")
             L.append("                    reserved_wp,")
             L.append("                    snapshot,")
@@ -868,32 +987,11 @@ def emit_rust(rows):
             L.append("                        (carry.acc, carry.bitpos),"
                      f" ({obs['h2288'] & 0xFF}, {obs['h228c']}),")
             L.append("                    );")
-            L.append(f"                    assert_eq!(composer_base, BASE);")
-            L.append("                }")
-            L.append("                other => panic!(\"expected Short, got"
-                     " {other:?}\"),")
-            L.append("            };")
-        else:
-            L.append("            let mut buf = [0xCC_u8; 32];")
-            L.append("            let out = framer_begain(&inp, &mut buf);")
-            L.append("            match out {")
-            L.append("                FramerBegainOut::Long {")
-            L.append("                    framer18,")
-            L.append("                    reserved_wp,")
-            L.append("                    snapshot,")
-            L.append("                } => {")
-            L.append(f"                    assert_eq!(framer18, {obs['framer18']});")
-            L.append(f"                    assert_eq!(reserved_wp, {obs['framer_a0']});")
-            L.append("                    assert_eq!(")
-            L.append("                        (snapshot.acc, snapshot.bitpos,"
-                     " snapshot.read, snapshot.write, snapshot.spare),")
-            L.append(f"                        ({snap[2] & 0xFF}, {snap[3] & 0xFF},"
-                     f" {snap[4]}, {snap[5]}, {snap[6]}),")
-            L.append("                    );")
-            L.append("                }")
-            L.append("                other => panic!(\"expected Long, got"
-                     " {other:?}\"),")
-            L.append("            };")
+            L.append("                    assert_eq!(composer_base, BASE);")
+        L.append("                }")
+        L.append('                other => panic!("expected '
+                 + route + ', got {other:?}"),')
+        L.append("            };")
         L.append("        }")
     L.append("    }")
     L.append("}")
