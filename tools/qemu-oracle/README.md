@@ -4528,6 +4528,61 @@ framing are all witness-exact.
   per-band record (`C+band·0xd4+0x1b10`) to `ws+0x26e4` and call
   `axBlock_R3_LPC` / `axBlock_TRUK_LPC`.
 
+14. **The real-audio operating point — the E2 plan (round 20 start)**.
+    The producer-pattern campaign (the real-audio oracle round) opened
+    with three findings that reframe the "degenerate quantize" story:
+
+    - **The planted PCM format is wrong.** The module's own strings:
+      "aptX codec expects **24 or 32 bits per sample**" / "Incorrect
+      Input sample bit depth" (CAPI V2 + SPF layers validate depth).
+      The oracle plants 16-bit halfwords (`hw[k] = (k·0x61) & 0xFFFF`,
+      `memh`) — the pump's <<6 witness was pinned AGAINST THAT WRONG
+      FORMAT. E2 re-plants S24 (or S32) containers and re-witnesses
+      the pump addressing (the 8-byte src stride may become a 12-byte
+      S24 stride, or the ring may hold S24-in-32 with a different
+      stride — the witness decides).
+    - **cap=8 is the mode's design value, not the bottleneck — and
+      the real operating point is reachable.** CTU re-clamps cap to
+      mux(composer[4]==1, 8, 2) by design (mode 0x10/0x11 → 8), but
+      cap = min(round_up(ceil([C+0x1298]/8), mask), 1<<[C+0x12a8]):
+      the C4_COMP=1920 sweep reached **cap→480** (= the real
+      per-channel 10 ms sample count) and profile-6 + SetCompression
+      (1920,0) accounted 32b0=120 / 32c0=32c4=240. The sweep broke
+      ("catastrophic": pending→480=cap permanent throttle,
+      consumed=0, composer head zero, OUT header changed) because the
+      compression value **couples into buffer/N/reset setup beyond
+      CTU's cap formula** — the missing links: the module's input
+      sample conversion runs through callback structs (20-byte stride
+      entries — matching AxCWBuf_Reset's byte[C]*20 math) and the
+      large-cap drain path (pump 8/call vs pend=480: the real flow
+      must call feed/compr_run repeatedly per frame or the Process
+      gate math differs). E2 decodes AxCWBuf_Reset + the 0xc864 gate
+      at large cap before re-running the sweep.
+    - **WPI (0xaad0) decoded byte-level — it CONSUMES the type/code
+      words; the writers stay upstream.** Per band: code word
+      `memw(C+0x22f4+4b)` (the reset_words region = the write-back
+      SOURCE, round-18) and type byte `memub(C+0x231c+b)`; classifies
+      type ∈ {4,5,9} → mask r23, {2,7} → r24, {3,8} → pass; loop 2
+      jumps on (t−2) ≤ 7 (the round-12 "type 1 skipped" gate) with a
+      per-type BitWr_Write dispatch. So the degenerate flow's chain
+      is: zero-fill/quantize writes type+codes → C08Run tail copies
+      BandW from ws_sel → WPI gates on it. The OPEN writer question:
+      what writes `[C+0x22f4] = 0x10` between the f0 and f1 entries
+      (the entry-bracket capture: zeros at f0, 0x10 at f1) — the Z2
+      watchpoint at 0x46bdc is staged; if the writer is inside the
+      C08Run/RQS range, [0x10, 0×7] IS the vendor's real output for
+      the 8-word band-0 chunk (the operating-point story, not a stub
+      story).
+
+    E2 order: (1) watchpoint 0x46bdc (writer identity), (2) decode
+    AxCWBuf_Reset + the 20-byte callback-struct conversion, (3) S24
+    re-plant + pump re-witness, (4) COMP=1920-scale sweep with the
+    drain path fixed — target: non-degenerate code rows + 360-672 B
+    packets. The module's real SetCompression values ({0,2,3} per
+    session 5c) vs the 1920-scale cap math stay reconciled in E2's
+    parameter decode (which value the ADAPTIVE/lossless profile
+    actually ships).
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
