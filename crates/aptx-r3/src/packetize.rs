@@ -65,15 +65,21 @@ pub struct Op480FrameInputs<'a> {
     pub gate: u8,
     /// `c29fc` [C+0x29fc]. PROVISIONAL: the degenerate route's 1.
     pub c29fc: u8,
-    /// `composer[0x12a5]` — the FT byte.
-    pub ft: u8,
+    /// `composer[0x12a5]` — the FT byte per drive (the operating
+    /// point: call 1 = 0x11 → the WBA branch, call 2 = 0x10 → the
+    /// field write; the frame's FT flips 0x11→0x10).
+    pub fts: [u8; 2],
     /// `composer[0x12b4]` — the type byte.
     pub type_byte: u8,
     /// `composer[0x29c8]` — the header value field. PROVISIONAL: the
     /// operating point's 0x1e0.
     pub h29c8: i32,
-    /// The drive's `field` = gates[0].
-    pub field: i32,
+    /// The drive's `field` = [C+0x22f4] per drive (the FT[0] word the
+    /// WBA path A encodes / the field write consumes).
+    pub fields: [i32; 2],
+    /// `C[0x4]` — the band count (the WBA path selector; the
+    /// operating point collapses to 1).
+    pub bands: i32,
     /// The drive's count (the code words per drive — 480).
     pub count: i32,
     /// The drive's stride.
@@ -212,7 +218,9 @@ impl Op480Packetizer {
                 gate: inp.gate,
                 framer4: 0,
                 desc: inp.begain_desc,
-                ft: inp.ft,
+                // The Begain header carries the frame's entry FT
+                // (the call-1 byte — the flip lands inside the frame).
+                ft: inp.fts[0],
                 type_byte: inp.type_byte,
                 h29c8: inp.h29c8,
                 composer_sdesc_base: inp.sdesc_base,
@@ -322,8 +330,9 @@ impl Op480Packetizer {
         let (cnt_21b4, w22dc) = inp.cnts[idx];
         let code = inp.codes[idx];
         let mut inputs = GriceC10DriveInputs {
-            ft: inp.ft,
-            field: inp.field,
+            ft: inp.fts[idx],
+            field: inp.fields[idx],
+            bands: inp.bands,
             count: inp.count,
             stride: inp.stride,
             src: code,
@@ -391,14 +400,13 @@ mod tests {
             sdesc_base: DATA_BASE,
             gate: 1,
             c29fc: 1,
-            // The FT=0x10 (call-2) shape: the FT=0x11 (call-1) drive
-            // routes to AxPackerCfg04_WriterBitAllocation (0x73d4) —
-            // the unmirrored branch (point 30); the packetizer takes
-            // it once that mirror lands.
-            ft: 0x10,
+            // The operating-point frame: call 1 = FT 0x11 (the WBA
+            // branch, point 30) → call 2 = FT 0x10 (the field write).
+            fts: [0x11, 0x10],
             type_byte: 0,
             h29c8: 0x1E0,
-            field: 0x10,
+            fields: [0x11, 0x10],
+            bands: 1,
             count: 480,
             stride: 1,
             codes,

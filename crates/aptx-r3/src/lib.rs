@@ -175,6 +175,7 @@ mod session;
 mod truk;
 mod trukfix;
 mod truklpc;
+mod wbitalloc;
 
 pub use bitbuf::{BitBuffer, SrcDesc};
 pub use bitreader::BitReader;
@@ -226,6 +227,7 @@ pub use trukfix::{
     find_best_predictor_costs,
 };
 pub use truklpc::{TrukLpcArgs, TrukLpcError, TrukLpcReport, ax_block_truk_lpc};
+pub use wbitalloc::{C_BANDS, C_FT0, WBA_K, WBA_R3_IN, WbaError, WbaReport, writer_bit_allocation};
 
 /// Error returned by the bit writer and Exp-Golomb writers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

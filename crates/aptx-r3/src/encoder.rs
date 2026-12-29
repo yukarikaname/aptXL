@@ -358,6 +358,7 @@ impl SteadyFrameEncoder {
             gw_k: &mut gw_k,
             acc,
             sample_cnt,
+            bands: 1,
         };
         grice_c10_drive(&mut inputs).map_err(FrameError::Drive)
     }

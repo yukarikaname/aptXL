@@ -196,6 +196,7 @@ mod tests {
         let mut inp = GriceC10DriveInputs {
             ft: 0x10,
             field: 0x10,
+            bands: 1,
             count: 8,
             stride: 1,
             src: &src,
@@ -314,6 +315,7 @@ mod tests {
         let mut inp = GriceC10DriveInputs {
             ft: 0x10,
             field: 0x10,
+            bands: 1,
             count: 8,
             stride: 1,
             src: &src,
@@ -445,6 +447,7 @@ mod tests {
         let mut inp = GriceC10DriveInputs {
             ft: 0x10,
             field: 0x10,
+            bands: 1,
             count: 8,
             stride: 1,
             src: &src,
@@ -529,6 +532,7 @@ mod tests {
         let mut inp = GriceC10DriveInputs {
             ft: 0x10,
             field: 0x10,
+            bands: 1,
             count: 8,
             stride: 1,
             src: &src,
@@ -783,6 +787,7 @@ mod tests {
             let mut inp = GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0x10,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -871,6 +876,7 @@ mod tests {
             let mut inp = GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0x10,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,

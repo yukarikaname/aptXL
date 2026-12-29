@@ -1666,6 +1666,7 @@ mod tests {
                 drive: GriceC10DriveInputs {
                     ft: 0x10,
                     field: 0x10,
+                    bands: 1,
                     count: 2,
                     stride: 1,
                     src: &src,
@@ -1866,6 +1867,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x06,
                 field: 0,
+                bands: 1,
                 count: 2,
                 stride: 1,
                 src: &src,
@@ -2047,6 +2049,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0,
+                bands: 1,
                 count: 2,
                 stride: 1,
                 src: &src,
@@ -2162,6 +2165,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -2417,6 +2421,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -2722,6 +2727,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &[],
@@ -2804,6 +2810,7 @@ mod tests {
         let rep2 = grice_c10_drive(&mut GriceC10DriveInputs {
             ft: 0x10,
             field: 0x10,
+            bands: 1,
             count: 8,
             stride: 1,
             src: &qb.wb_dst[0..16],
@@ -2915,6 +2922,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -3127,6 +3135,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0x10, // captured FT[0] gate word
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -3273,6 +3282,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0x10,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -3437,6 +3447,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0x10,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -3586,6 +3597,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0x10,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -3772,6 +3784,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0x10,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &src,
@@ -4027,6 +4040,7 @@ mod tests {
             drive: GriceC10DriveInputs {
                 ft: 0x11,
                 field: 0,
+                bands: 1,
                 count: N,
                 stride: 1,
                 src: samples,

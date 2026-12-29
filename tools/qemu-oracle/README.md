@@ -5088,6 +5088,44 @@ framing are all witness-exact.
     real nu_dq tables (the codes), the commit-block staging (the
     wb_src flow) and the op-route Begain/Wr2Pkt parameter capture.
 
+31. **WriterBitAllocation mirrored — the FT=0x11 drive gap closes
+    (round 22, the static decode completed)**. `wbitalloc.rs` mirrors
+    `AxPackerCfg04_WriterBitAllocation` (0x73d4) from the full
+    disassembly; the decode resolves every open question point 30
+    left:
+
+    - **the branch source is `C[4]`** (the ledger's "composer[4]" —
+      SetCfg collapses modes 0x10/0x11 to bands=1): `bands == 1` →
+      path A; odd > 1 → path B (the multi-band packer loop
+      0x7420-0x74cc — unmirrored, never reached at the operating
+      point); 0 or even → **inactive, no writes** (the 0x7428 tstbit
+      / 0x7434 cmp.gt exits);
+    - **path A is two emits**: `GolombRiceEncode(out=stack, in=
+      [C+0x22f4], k=2, r3=1)` — the k=2/r3=1 are the `combine(#0x1,
+      #0x2)` register setup at 0x73e8 (r3 survives to the call; both
+      vendor call sites pass r3=1) — then the four output words go
+      out as two `BitWr_Write(handleA, value, width)` pairs. The
+      encode is ALREADY mirrored: `rice::encode_words` is the full
+      `AxHist_GolombRiceEncode` (0xcdc0) mirror, escapes included —
+      the disassembly re-confirms it word for word (out = [1, q+1,
+      (r<<1)|sign, k+1]);
+    - **the emit chain**: the vendor reaches BitWr_Write through the
+      r1 function-pointer chain (ComprRun → Huff/WBA → `callr r16`
+      with r0 = handleA = C+0x2280 — the GRice_C10 b3e8/b448
+      argument); the mirror replaces the indirection with the direct
+      apply. The ledger's ring-writer capture (WBA's tail call,
+      `A.wp=+1`) pins the semantics, not the pointer;
+    - **the operating-point arithmetic checks out**: FT[0] = 0x11 →
+      q = 17>>2 = 4, r = 1 → (1,5)+(2,3) = **8 bits = one byte** —
+      the session-7 "a couple of bytes" capture, exactly.
+
+    Integration: `GriceC10DriveInputs.bands` (the path selector) and
+    the drive's FT=0x11 branch now run the mirror + the two applys
+    (the odd multi-band path keeps the classified error); the
+    packetizer's drives take per-call `fts`/`fields` — the
+    structural test runs the real operating-point shape (call 1 =
+    0x11 → WBA, call 2 = 0x10 → field write). 179 tests green.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

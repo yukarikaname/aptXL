@@ -360,6 +360,7 @@ impl QuantFront {
             drive: GriceC10DriveInputs {
                 ft: 0x10,
                 field: 0,
+                bands: 1,
                 count: 8,
                 stride: 1,
                 src: &[],
@@ -743,6 +744,7 @@ impl<'t> Op480Front<'t> {
                 drive: GriceC10DriveInputs {
                     ft,
                     field: 0,
+                    bands: 1,
                     count: OP_CAP,
                     stride: 1,
                     src: &[],

@@ -199,6 +199,10 @@ pub struct GriceC10DriveInputs<'a> {
     /// The `[comp+0x2a18]` 64-bit sample counter (in/out) — GRiceWrite's
     /// `+= count&~1` side effect.
     pub sample_cnt: i64,
+    /// `C[0x4]` — the band count (the ledger's "composer[4]"): the
+    /// FT=0x11 branch's [`crate::wbitalloc`] path selector (bands=1
+    /// at the operating point; SetCfg collapses modes 0x10/0x11).
+    pub bands: i32,
 }
 
 /// Drive outputs: the four `GetUnWrote` readings, the sub-reports and
@@ -365,7 +369,17 @@ pub fn grice_c10_drive(
     let branch = grice_c10_branch(inp.ft, inp.field);
     match branch {
         GriceC10Branch::WriterBitAllocation => {
-            return Err(DriveError::WriterBitAllocationUnsupported);
+            // The FT=0x11 packer (point 30): the WBA mirror's path A
+            // (bands=1) emits the two GolombRiceEncode pairs through
+            // the same BitWr_Write chain; the odd multi-band path B
+            // stays unsupported (never reached at the operating
+            // point — SetCfg collapses modes 0x10/0x11 to bands=1).
+            let rep = crate::wbitalloc::writer_bit_allocation(inp.bands, inp.field)
+                .map_err(|_| DriveError::WriterBitAllocationUnsupported)?;
+            if let Some(w) = rep.words {
+                apply_write(inp.handle_a, inp.buf_a, w.word0, w.width0)?;
+                apply_write(inp.handle_a, inp.buf_a, w.word1, w.width1)?;
+            }
         }
         GriceC10Branch::FieldWrite { value, width } => {
             apply_write(inp.handle_a, inp.buf_a, value, width)?;
@@ -562,6 +576,7 @@ mod tests {
                 gw_k: &mut *ctx.gw_k,
                 acc: acc0,
                 sample_cnt: cnt0,
+                bands: 1,
             };
             let rep = grice_c10_drive(&mut inp).expect("drive ok");
             let h = inp.handle_a;
@@ -945,8 +960,16 @@ mod tests {
             gw_k: &mut gw_k,
             acc: 0,
             sample_cnt: 0,
+            bands: 1,
         };
-        let err = grice_c10_drive(&mut inp).expect_err("FT 0x11 deferred");
+        // The FT=0x11 branch now runs the WBA mirror (point 30):
+        // bands=1 → the two GolombRiceEncode pairs hit the handle
+        // (field 0 → q=0, r=0 → (1,1)+(0,3) = 4 bits); the odd
+        // multi-band path B stays the unsupported error.
+        let rep = grice_c10_drive(&mut inp).expect("FT 0x11 bands=1");
+        assert_eq!(rep.branch, GriceC10Branch::WriterBitAllocation);
+        inp.bands = 3;
+        let err = grice_c10_drive(&mut inp).expect_err("path B deferred");
         assert_eq!(err, DriveError::WriterBitAllocationUnsupported);
     }
 }
