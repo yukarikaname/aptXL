@@ -855,6 +855,10 @@ fn run_r3_fix_exec(
         }
         ws[off..off + 4].copy_from_slice(&w.to_le_bytes());
     }
+    // 0x89e4 precedence: the vendor's post-call store zeroes ws+0x14
+    // AFTER the R3Q's energy write — the copy-back must not resurrect
+    // the accumulated energy (the dispatch's cost compare reads 0).
+    ws[0x14..0x18].copy_from_slice(&0i32.to_le_bytes());
     Ok(())
 }
 
@@ -1537,6 +1541,7 @@ mod tests {
     use crate::composer::GriceC10DriveInputs;
     use crate::gricewrite::{GriceWriteInputs, RiceWrite};
     use crate::predictorinfo::{PredInfoInputs, PredInfoOp};
+    use crate::quant::QuantTables;
 
     // The vendor's caseG3 fixture base (BUFA = 0x1F000). The PointerUpdate
     // delta word embeds the ABSOLUTE write pointer (delta = write − buf[0..4],
@@ -3819,5 +3824,289 @@ mod tests {
         assert_eq!(nm, 7, "all drive-written bytes match the vendor");
         assert_eq!(d.gw_writes, 17);
         let _ = (d.u3 - d.u4, fl);
+    }
+
+    /// The operating-point witness (COMP=480, S24, FT=0x11 — points
+    /// 24/25/29): the f0-call-1 capture drives the full Process with
+    /// the strategies 1/2 mirror attached, asserting the structural
+    /// contract the vendor run pinned:
+    ///
+    /// * N = 480 (cap = N = pend = 0x1e0), one band;
+    /// * the mask cascade 0xe (FT=0x11, the 0xc5d0 writer) dispatches
+    ///   strategy 1 first → `R3FixV1`, then the second loop runs 2/3;
+    /// * `ax_block_r3_fix`'s Phase-0a lands the record triple
+    ///   (0xf4, 8, −1) on ws+0x26c8/cc/d0;
+    /// * Phase 1 clamps the predictor ≥ 1 (ws+0x10);
+    /// * the clear path sets ws+0x2038 bit(variant) (after the RQS
+    ///   stale-r2 zeroing) and Phase 4 leaves ws+0x14 = 0 (0x89e4);
+    /// * the epilogue's a3a0 copy lands the triple on the band record.
+    ///
+    /// The vendor-exact code values (the cwbuf-head pairs) need the
+    /// real nu_dq tables (caller-injected, never committed) — this
+    /// witness pins the STRUCTURE; the table swap is the follow-up.
+    #[test]
+    fn steady_op480_witness() {
+        fn put32(buf: &mut [u8], off: usize, v: i32) {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        fn get32(buf: &[u8], off: usize) -> i32 {
+            i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+        }
+
+        const N: i32 = 0x1e0; // 480 — the operating-point cap
+        const RAMP: i32 = 0x3080_0000 >> 6 << 6; // 0x00308000 — the S24 ramp <<6 stride
+
+        // The sample row: the hit-1 pump ramp (stride 0x308000).
+        let mut samples = [0i32; 512];
+        for (i, s) in samples.iter_mut().enumerate() {
+            *s = i as i32 * RAMP;
+        }
+        let samples = &samples[..N as usize];
+
+        // The composer C: the operating-point fields + the sample row
+        // at C+0x60 + the record triples at every variant slot.
+        let mut c_mem = [0u8; 0x2A24];
+        put32(&mut c_mem, 0x0, 1); // comp0
+        put32(&mut c_mem, 0x4, 1); // comp4 = bands
+        put32(&mut c_mem, 0x8, 0x14); // comp8
+        put32(&mut c_mem, 0xC, 0x14); // comp0xc
+        for (i, v) in samples.iter().enumerate() {
+            put32(&mut c_mem, 0x60 + 4 * i, *v);
+        }
+        for v in 0..3i32 {
+            let rec = 0x1B60 + v as usize * 0xD4; // record[variant] +0x50
+            put32(&mut c_mem, rec, 0xF4);
+            put32(&mut c_mem, rec + 4, 8);
+            put32(&mut c_mem, rec + 8, -1);
+        }
+        put32(&mut c_mem, 0x21B8, 0); // the variant bits CLEAR → the scaling path
+        put32(&mut c_mem, 0x21C4, 0);
+        put32(&mut c_mem, 0x21C8, 0);
+        put32(&mut c_mem, 0x21E0, 0xE); // mask in (the FT=0x11 cascade)
+        put32(&mut c_mem, 0x21E4, 1);
+        put32(&mut c_mem, 0x22DC, 0xFF);
+        put32(&mut c_mem, 0x22F4, 0x11); // FT[0] = 0x11 during encode
+        put32(&mut c_mem, 0x29CC, N); // N
+        put32(&mut c_mem, 0x29F8, 8); // nmask
+        put32(&mut c_mem, 0x231C, 3); // BandW pre-quantize
+
+        // The shared work buffer: ≥ 0x4f88 + 4·N (+ the hist/copy-back
+        // slack — the staging windows copy at their full length).
+        let mut wb_mem = [0u8; 0x5800];
+
+        // The quantiser (the synthetic tables — the vendor-exact swap
+        // is the follow-up; the repo rule keeps the real ones out).
+        static DQ: [i32; 257] = {
+            let mut t = [0i32; 257];
+            let mut i = 1;
+            while i < 257 {
+                t[i] = i as i32;
+                i += 2;
+            }
+            t[0] = -1;
+            t
+        };
+        static INCR: [i16; 257] = [1; 257];
+        static LOG: [u32; 32] = [1u32 << 22; 32];
+        let tables = QuantTables {
+            dq: &DQ,
+            incr: &INCR,
+            log_table: &LOG,
+        };
+        let mut quant = R3Quantizer::new(tables, 9).expect("quant");
+        let mut delta = DeltaState::default();
+        let mut qstate = QuantState { l: 0, scale: 0 };
+        let mut stats = BandStats::default();
+        let coef = [0i32; 1]; // ASSUMPTION (point 28): the witness keeps the order at 1
+        let mut codes = [0i32; 512];
+        let mut recons = [0i32; 512];
+        let mut hist = [0i32; 512];
+        let r3fix = Some(R3FixExec {
+            quant: &mut quant,
+            delta: &mut delta,
+            state: &mut qstate,
+            stats: &mut stats,
+            order: 1,
+            coef: &coef,
+            samples,
+            codes: &mut codes,
+            recons: &mut recons,
+            hist: &mut hist,
+        });
+
+        // The abstracted process state.
+        let mut reset_words = [0; 8];
+        reset_words[0] = 0x11; // the FT gate (non-zero → quantize runs)
+        let mut reset_bytes = [0; 4];
+        let mut records = [0; 2 * REC_WORDS];
+        records[REC_50] = 0xF4; // the hit-1 record: one (0xf4, 8, −1) triple
+        records[REC_50 + 1] = 8;
+        records[REC_50 + 2] = -1;
+        let mut cwbuf = [0; 560];
+        // The hit-1 pump row: cwbuf[20] = the row head (C+0x60), then
+        // the ramp — the capture's word layout.
+        for (i, s) in samples.iter().enumerate() {
+            cwbuf[20 + i] = *s;
+        }
+        let mut skip_clear = [0; 64];
+        let mut w2324 = [0; 2];
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let mut k_bytes = [0u8; 4];
+        let mut buf_a = [0u8; 64];
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: BASE_A,
+            read_off: 0,
+            write_off: 0,
+            x: 0,
+        });
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        let mut gw_k = [0u8; 4];
+        let gates = [0i32; 2];
+        let strats = [0u8; 2];
+        let sym = [0u8; 2];
+        let table = [0i32; 1];
+        let chunk_table = [(0, 1); 49];
+        let empty: &[i32] = &[];
+        let empty_recs: [&[i32]; 2] = [empty, empty];
+
+        let mut qb = QuantBufs::fresh();
+        qb.ws_a = [0; WS_LEN];
+        qb.ws_b = [0; WS_LEN];
+        qb.tmpl[0..WS_TMPL_LEN].copy_from_slice(&c_mem[0x22D0..0x22D0 + WS_TMPL_LEN]);
+        qb.mask = 0xE; // the FT=0x11 cascade output (the 0xc5d0 writer)
+        qb.d21bc = 0;
+        qb.d21b8 = 0;
+        qb.d21c0 = 0;
+        qb.d21c4 = 0;
+        qb.d21c8 = 0;
+        qb.d21d8 = 0;
+        qb.d21e4 = 1;
+        qb.d21b4 = 0;
+        // The write-back source: the FT words (the pumped-row stand-in).
+        for w in qb.wb_src.iter_mut() {
+            *w = 0x11;
+        }
+
+        let refs = qb.refs_with_mem(&c_mem, &mut wb_mem);
+        // Attach the R3FixExec (refs() borrows qb mutably; the field
+        // set happens through the QuantRefs the process consumes).
+        let mut refs = refs;
+        refs.r3fix = r3fix;
+
+        let mut inp = ProcessInputs {
+            pend: N,
+            consumed: 0,
+            mask: -N,
+            d29dc: N,
+            d29e0: 0,
+            ft: 0x11,
+            huff_gate: 0,
+            d21cc: 0,
+            d21dc: 0,
+            d21d0: 0,
+            d21b0: 0,
+            d22d8: 0,
+            d22d4: 0,
+            d22dc: 0xff,
+            flag29fc: 0,
+            run_drive: false,
+            n_bands: 1,
+            comp0xc: 0x14,
+            comp0: 1,
+            reset_words: &mut reset_words,
+            reset_bytes: &mut reset_bytes,
+            quant: Some(refs),
+            records: &mut records,
+            cwbuf: &mut cwbuf,
+            skip_clear: &mut skip_clear,
+            w2324: &mut w2324,
+            drive: GriceC10DriveInputs {
+                ft: 0x11,
+                field: 0,
+                count: N,
+                stride: 1,
+                src: samples,
+                folded: &mut folded,
+                sums: &mut sums,
+                k_bytes: &mut k_bytes,
+                handle_a: &mut handle_a,
+                buf_a: &mut buf_a,
+                chunk_table: &chunk_table,
+                pred: PredInfoInputs {
+                    n_bands: 0,
+                    cnt_21b4: 0,
+                    m22d4: 0,
+                    m22d8: 0,
+                    w22dc: 0,
+                    gates: &gates,
+                    strats: &strats,
+                    w2324: &[],
+                    recs: &empty_recs,
+                },
+                pred_ops: &mut pred_ops,
+                gw: GriceWriteInputs {
+                    comp0: 1,
+                    nsym: 0,
+                    count: N,
+                    code: &[],
+                    symbol_bytes: &sym,
+                    table: &table,
+                    len_width: 0,
+                    k_bytes: &[],
+                },
+                gw_ops: &mut gw_ops,
+                gw_k: &mut gw_k,
+                acc: 0,
+                sample_cnt: 0,
+            },
+        };
+        let rep = compressor_process(&mut inp).expect("op480 process ok");
+        assert_eq!(rep.n, N, "N = 480 at the operating point");
+
+        // The dispatch: strategy 1 (mask bit 1) first → R3FixV1, then
+        // the second loop runs 2 (R3FixV2) and 3 (R3Lpc).
+        assert!(
+            qb.ops
+                .iter()
+                .position(|o| matches!(o, QuantOp::R3FixV1 { .. }))
+                .is_some(),
+            "R3FixV1 ran (strategy 1, mask bit 1)"
+        );
+        assert!(
+            qb.ops.iter().any(|o| matches!(o, QuantOp::R3FixV2 { .. })),
+            "R3FixV2 ran (second loop)"
+        );
+
+        // The strategy-1 ws (wsA) contracts:
+        // Phase 0a — the record triple on ws+0x26c8/cc/d0. Note
+        // ws+0x26cc is RE-CLOBBERED by Phase 3's scaling chain
+        // (WS_PRED_OFF = 0x26cc — the vendor's pred word shares the
+        // record's f1 slot), so only f0/f2 survive to the observation:
+        // with the neutral scaling table pred_scaled = 1 >> 3 = 0.
+        assert_eq!(get32(&qb.ws_a, 0x26C8), 0xF4, "Phase 0a f0");
+        assert_eq!(get32(&qb.ws_a, 0x26CC), 0, "Phase 3 pred clobbers f1");
+        assert_eq!(get32(&qb.ws_a, 0x26D0), -1, "Phase 0a f2");
+        // Phase 1 — the predictor clamps ≥ 1.
+        assert!(get32(&qb.ws_a, 0x10) >= 1, "Phase 1 predictor");
+        // The clear path — ws+0x2038 bit(variant=1) set (after the
+        // RQS stale-r2 zeroing).
+        assert_ne!(get32(&qb.ws_a, 0x2038) & 2, 0, "ws+0x2038 bit 1 set");
+        // Phase 4 / 0x89e4 — ws+0x14 = 0 after the run.
+        assert_eq!(get32(&qb.ws_a, 0x14), 0, "ws+0x14 = 0 (0x89e4)");
+        // Phase 5 — the block-cost tail wrote slot 0 non-zero (the
+        // ramp codes are non-zero after the R3Q).
+        assert_ne!(get32(&qb.ws_a, 0x2688), 0, "block cost slot 0");
+        // The epilogue a3a0 — the triple landed on the band record,
+        // word-for-word from the selected ws (wsA: no commit ran, the
+        // costs are 0/0). The vendor's hit-2 shows word 21 = 8 — with
+        // the real scaling table the pred word lands on 8; the neutral
+        // table lands 0. The mirror invariant (record == ws words) is
+        // what this witness pins; the value swap is the table
+        // follow-up.
+        assert_eq!(records[REC_50], 0xF4);
+        assert_eq!(records[REC_50 + 1], get32(&qb.ws_a, 0x26CC));
+        assert_eq!(records[REC_50 + 2], -1);
     }
 }
