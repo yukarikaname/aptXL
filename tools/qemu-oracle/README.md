@@ -5126,6 +5126,40 @@ framing are all witness-exact.
     structural test runs the real operating-point shape (call 1 =
     0x11 → WBA, call 2 = 0x10 → field write). 179 tests green.
 
+32. **The op-route Begain capture — the cross-frame carry is real and
+    small (round 23)**. The `wr2pkt_probe` run at the Begain ENTRY
+    (0x6f30 — the function head is a packet head, so Z0 fires; the
+    call sites 0x407c/0x4530 are mid-packet and would not) under the
+    COMP=480/S24/CW4 stack lands four real hits (r31=0x4540 — ALL
+    from the 0x4530 site; the 0x407c site never fires: its
+    `memb(r24) != 0` gate skips it) — ONE Begain per frame, matching
+    the packetizer's structure. The captured parameters:
+
+    - **gate=1** (framer[2]) and **c29fc: f0=0 → f1+=1** — the
+      bookkeeping path both ways (the packet path needs gate != 1;
+      the earlier "bookkeeping drops the payload" reading was WRONG —
+      the `buf_move_with_limit` move is UNCONDITIONAL, the branch
+      only affects the flush + bookkeeping; the round-22 BegainLong
+      was the missing Wr2Pkt#2 handle sync, already fixed);
+    - **h29c8=0x1e0, type=0, ft=0x11** at the Begain — the
+      packetizer's provisional values confirm;
+    - **the cross-frame residue is real and SMALL**: f1/f2 carry the
+      steady {acc=0x54, bitpos=1} — a 7-bit tail, so the next
+      Begain takes the OVERLAP route (unread ≠ 0), NOT the
+      buffer-management path (unread >> 3 = 0 ≱ the gate); f3 resets
+      fresh (acc=0/bitpos=8) — a periodic re-sync;
+    - the composer offsets/read/write sit at the clean entry at every
+      Begain (the bookkeeping's ro==wo zeroing) — the park's offset
+      reset was right; the acc/bitpos zeroing was WRONG.
+
+    The mirror correction: `park_between_frames` now CARRIES the
+    acc/bitpos residue (the stitch byte the next Begain's overlap
+    route consumes); `park_resync` forces the f3-style fresh reset.
+    The gate/c29fc values land in the packetizer inputs + the
+    session (c29fc per the frame ledger). The exact residue VALUE
+    ({0x54, 1}) is the vendor payload's tail — the mirror's own
+    residue follows from its own drives until the real tables land.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

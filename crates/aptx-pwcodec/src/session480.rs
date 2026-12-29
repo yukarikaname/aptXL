@@ -181,13 +181,12 @@ impl CodecSession480 {
                 x: 0x800,
             },
             sdesc_base: DATA_BASE,
-            // The packet path (c29fc != 0 && gate != 1): the Wr2Pkt
-            // flushes + MOVES the payload to the enc slot — the
-            // bookkeeping path (the degenerate route's gate=1) only
-            // zeroes the offsets and would drop the payload. The
-            // op-route capture pins the real values (provisional).
-            gate: 0,
-            c29fc: 1,
+            // The capture's values (point 32): gate=1 (the
+            // bookkeeping path — the move is unconditional, the
+            // payload lands in the enc slot either way) and the
+            // c29fc rule (0 on f0, 1 from f1 on — the Process flag).
+            gate: 1,
+            c29fc: if self.packets == 0 { 0 } else { 1 },
             fts: [0x11, 0x10],
             type_byte: 0,
             h29c8: 0x1E0,

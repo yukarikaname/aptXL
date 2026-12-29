@@ -202,13 +202,16 @@ impl Op480Packetizer {
         self.frames
     }
 
-    /// The provisional frame-boundary park: the composer restarts at
-    /// the clean entry state (offsets zeroed, handle parked at the
-    /// data base). The vendor's cross-frame rotation runs through the
-    /// buffer-management/zero-fill path (`0x7150` — not mirrored);
-    /// until the op-route Begain capture lands, the session parks
-    /// here between frames so each frame's Begain sees the short-path
-    /// entry (the cross-frame carry is the capture round's item).
+    /// The frame-boundary park (point 32's capture-corrected shape):
+    /// the offsets/read/write reset to the clean entry (the
+    /// bookkeeping path's ro==wo zeroing — the vendor's state at the
+    /// f1/f2 Begain entries), while the **acc/bitpos residue carries**
+    /// (the capture's steady {acc=0x54, bitpos=1} 7-bit tail — the
+    /// next frame's Begain takes the overlap route on it, NOT the
+    /// buffer-management path; the zeroed-residue park would drop the
+    /// stitch byte). The f3-style fresh reset (acc=0/bitpos=8) is the
+    /// vendor's periodic re-sync — the session's ledger can force it
+    /// when the capture pins the period.
     pub fn park_between_frames(&mut self) {
         self.comp_desc.read_off = 0;
         self.comp_desc.write_off = 0;
@@ -218,6 +221,14 @@ impl Op480Packetizer {
         self.composer.write = self.comp_desc.base;
         self.composer.word0 = 0;
         self.composer.bitoff = 0;
+        // acc/bitpos deliberately NOT reset — the carry is the
+        // capture's steady-state residue (point 32).
+    }
+
+    /// Force the fresh-residue park (the f3-style re-sync: acc/bitpos
+    /// zeroed too).
+    pub fn park_resync(&mut self) {
+        self.park_between_frames();
         self.composer.acc = 0;
         self.composer.bitpos = 8;
     }
@@ -424,7 +435,10 @@ mod tests {
             begain_desc,
             sdesc_base: DATA_BASE,
             gate: 1,
-            c29fc: 1,
+            // The capture's f0 shape (point 32): c29fc = 0 on the
+            // first frame, 1 from f1 on (the Process flag the
+            // Wr2Pkt reads; with gate=1 both are bookkeeping).
+            c29fc: 0,
             // The operating-point frame: call 1 = FT 0x11 (the WBA
             // branch, point 30) → call 2 = FT 0x10 (the field write).
             fts: [0x11, 0x10],
@@ -586,8 +600,10 @@ mod dbg_tests {
             let inp = Op480FrameInputs {
                 begain_desc,
                 sdesc_base: 0x473C0,
-                gate: 0,
-                c29fc: 1,
+                gate: 1,
+                // The capture's rule (point 32): c29fc = 0 on f0,
+                // 1 from f1 on.
+                c29fc: if f == 0 { 0 } else { 1 },
                 fts: [0x11, 0x10],
                 type_byte: 0,
                 h29c8: 0x1E0,
