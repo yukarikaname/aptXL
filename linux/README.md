@@ -17,8 +17,14 @@ This repo's `crates/aptx-r3` is the Linux encoder:
   and `tools/qemu-oracle/README.md`);
 - pure Rust, `no_std`, allocation-free ⇒ trivially native on x86_64/aarch64
   Linux; no NDK/vendor-binary drama;
-- **native verification is green**: Fedora 45 x86_64, 122/122 tests inside a
-  distrobox `dev` container on the owner's Linux machine (2026-12-27).
+- **native verification is green**: Fedora 45 x86_64, inside a distrobox
+  `dev` container on the owner's Linux machine — 2026-12-27 (122/122) and
+  again 2026-12-29 with the round-18/19 additions (151 aptx-r3 + 3
+  aptx-pwcodec + the rest, all suites green; `process` bench 675 ns/op).
+  Note: the container needs the pinned toolchain installed once
+  (`rustup toolchain install nightly-2026-12-22 --profile minimal
+  --component rustfmt --component clippy` — the multi-component shorthand
+  is rejected by current rustup).
 
 ## Verify natively
 
