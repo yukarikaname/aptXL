@@ -4716,6 +4716,42 @@ framing are all witness-exact.
     cap together), and the mode-cascade decode (CheckConfig 0x38d8's
     branches under the real parameter pair).
 
+19. **E2-5: the parameter space splits in two routes — and the
+    on-device self-test passes (round 20)**. The COMP sweep
+    (240/480/960, with S24+CW4+COMP2=51) maps the split:
+
+    | COMP | FT [C+0x12a5] | band types | OUT payload |
+    |---|---|---|---|
+    | 8 (baseline) | 0x10 (GRice/Lossless) | band 0 only | 16-byte stub |
+    | 240 | 2 (CMFB) | 5 bands (2/1/1/1) | 200+ B real |
+    | 480 | 2 (CMFB) | 8 bands (2/1/2/2/2/1/1/1) | 200+ B real |
+    | 960 | 2 (CMFB) | 8 bands | 200+ B real |
+
+    The BPA budget falls with the cap (0xc/0x6/0x3 vs 0x50 at
+    COMP=8). Reading: **the large-CMP regime IS the "aptX
+    Adaptive" product route** — multi-band CMFB analysis + real
+    entropy-coded payloads at the real operating point — and it is
+    the 0xc800 path the mirror does NOT cover. The FT 0x10
+    GRice/Lossless route exists only at the small-CMP (cap=8)
+    regime; its large-cap operating point is not reachable through
+    these knobs (the mode cascade picks FT=2 whenever
+    [C+0x1298] ≥ ~240 at COMP2=51). The product decision this
+    forces: mirror the CMFB route (the Adaptive target real
+    headsets negotiate) or keep driving the lossless route's
+    unknown large-cap contract. The mode-cascade decode
+    (CheckConfig 0x38d8's branches + the state[0x70] pool math
+    that feeds the SetCfg mode arg) is the next static target
+    either way.
+
+    **On-device (Android)**: the Pixel 7 Pro self-test PASSES —
+    `android/scripts/selftest-device.sh` builds the pure-Java
+    EncoderBridge harness (the JNI symbol match), dexes it, pushes
+    the staged `.so`, and runs it through app_process: probe
+    identity + caps=0x3, sessionNew, sessionPush of the planted
+    ramp → **the vendor capture packet byte-exact**
+    (`00810004208049249200041009249280`), partial-push staging
+    (0 then 1) — the real JNI surface on the real device.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
