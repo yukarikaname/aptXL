@@ -111,8 +111,12 @@ pub struct R3FixArgs<'a, 'q> {
     /// The strategy variant (1 or 2 — the dispatch's r5).
     pub variant: i32,
     /// The caller-injected quantiser (the nu_dq/nu_q/nu_logTable
-    /// tables — the repo rule: never committed).
-    pub quant: &'a mut R3Quantizer<'q>,
+    /// tables — the repo rule: never committed). Shared: the
+    /// quantiser carries no mutable state (the delta state and the
+    /// run state are separate args), and the shared borrow keeps the
+    /// covariance that lets the caller's owner struct stay freely
+    /// mutably borrowed alongside.
+    pub quant: &'a R3Quantizer<'q>,
     /// The delta state for the warm-up / update paths.
     pub delta: &'a mut DeltaState,
     /// The quantiser state (the vendor's Setup ctx; seeded from the
@@ -469,7 +473,7 @@ mod tests {
         let mut ws = [0u8; 8];
         let mut wb = [0u8; 8];
         let t = tables();
-        let mut quant = R3Quantizer::new(t, 2).expect("quant");
+        let quant = R3Quantizer::new(t, 2).expect("quant");
         let mut delta = DeltaState::default();
         let mut state = QuantState { l: 0, scale: 0 };
         let mut stats = BandStats::default();
@@ -487,7 +491,7 @@ mod tests {
             R3FixArgs {
                 band: 0,
                 variant: 1,
-                quant: &mut quant,
+                quant: &quant,
                 delta: &mut delta,
                 state: &mut state,
                 stats: &mut stats,

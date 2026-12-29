@@ -271,10 +271,12 @@ pub struct QuantAddrs {
 /// the crate forbids unsafe, so the dispatch copies them into the
 /// vendor byte regions (ws+0x1030 / wb+0x4f88 / wb+0x4f78) and the
 /// final [`BandStats`] into ws+0x14..0x24 around the call.
-pub struct R3FixExec<'a> {
+pub struct R3FixExec<'a, 'q> {
     /// The caller-injected quantiser (the nu_dq/nu_q/nu_logTable
-    /// tables — never committed).
-    pub quant: &'a mut R3Quantizer<'a>,
+    /// tables — never committed). `'q` is the table lifetime, kept
+    /// apart from the call-scoped `'a` (the unified shape is
+    /// invariant and would tie the whole owner struct's borrow).
+    pub quant: &'a R3Quantizer<'q>,
     /// The delta state (the warm-up / update paths).
     pub delta: &'a mut DeltaState,
     /// The quantiser state (seeded from the ws+0x26c8 record triple,
@@ -371,7 +373,7 @@ pub struct QuantRefs<'a> {
     pub wb_mem: Option<&'a mut [u8]>,
     /// The [`R3FixExec`] context for the strategies 1/2 mirror.
     /// `None` keeps the synthetic ledger-only behaviour.
-    pub r3fix: Option<R3FixExec<'a>>,
+    pub r3fix: Option<R3FixExec<'a, 'a>>,
 }
 
 fn w_get(ws: &[u8], off: usize) -> i32 {
@@ -776,7 +778,7 @@ struct OpLedger<'a> {
 /// (the vendor's R3Q writes them in place; the mirror's struct is the
 /// same accumulator, copied back around the call).
 fn run_r3_fix_exec(
-    ctx: &mut R3FixExec<'_>,
+    ctx: &mut R3FixExec<'_, '_>,
     c: &[u8],
     ws: &mut [u8],
     wb: &mut [u8],
@@ -877,7 +879,7 @@ fn run_quant_strategy(
     slot: WsSlot,
     data: RqsData<'_>,
     mem: QuantMem<'_>,
-    r3fix: Option<&mut R3FixExec<'_>>,
+    r3fix: Option<&mut R3FixExec<'_, '_>>,
     ledger: OpLedger<'_>,
 ) -> Result<(), ProcessError> {
     let RqsData { tmpl, records } = data;
@@ -1032,7 +1034,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
     let addrs = *addrs;
     let c_mem: &Option<&[u8]> = c_mem;
     let wb_mem: &mut Option<&mut [u8]> = wb_mem;
-    let r3fix: &mut Option<R3FixExec<'_>> = r3fix;
+    let r3fix: &mut Option<R3FixExec<'_, '_>> = r3fix;
     let ws_a: &mut [u8] = ws_a;
     let ws_b: &mut [u8] = ws_b;
     let ws_c: &mut [u8] = ws_c;
