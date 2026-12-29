@@ -4923,6 +4923,45 @@ framing are all witness-exact.
     input maps (`.scratch/op480_witness_ref.txt`: hit-1 full state +
     cwbuf 512 words) and the hit-2 diff expectations (point 24).
 
+26. **The strategy dispatch table decoded — the R3_FIX worklist
+    (round 20)**. The mirror's `run_quant_strategy` covers the TRUK
+    family (6/7/8) with real c_mem handlers; the operating point
+    fires strategies 1/2/3 (mask 0xe first-match), which are
+    ledger-only in the mirror. The vendor dispatch (table @0xf1f0,
+    i32 entries relative to the base, cross-checked against the
+    mirror's 3/6/7/8 comments) maps:
+
+    | strategy | dispatch stub | handler |
+    |---|---|---|
+    | 1 | 0x9c74 | `axBlock_R3_FIX` (0x8694) |
+    | 2 | 0x9c9c | `axBlock_R3_FIX` (0x8694) |
+    | 3 | 0x9cc4 | `axBlock_R3_LPC` (0x8250) |
+    | 4/5 | 0x9b20 | LPC chain A |
+    | 6/7/8 | 0x9d08/0x9d1c/0x9d40 | TRUK / TRUK_Fix / TRUK_LPC (mirrored) |
+    | 9 | 0x9d70 | — |
+
+    The s1/s2 stubs are tail-jumps with the arg map
+    `r0=r1=r19, r2=r16, r3=r18, r4=r17, r5=variant` — **the V1/V2
+    distinction is the sixth argument (1 vs 2)**, everything else
+    shared. Handler addresses: `axBlock_R3_FIX`=0x8694 (~0x48C
+    bytes — the decode target), `axBlock_R3_LPC`=0x8250,
+    `AxBlockR3Q`=0x7ee8, `axBlockCostQ`=0x8b20, TRUK family
+    0x90cc/0x92a0/0x8c24.
+
+    The mirror worklist for the operating point: (a) the r16-r19
+    register map at the dispatch (RunQuantStrategy's prologue —
+    the TRUK path already maps the same registers for TrukArgs);
+    (b) the `axBlock_R3_FIX` decode; (c) wire R3FixV1/V2 with the
+    c_mem semantics; then the witness.
+
+    **The ws-staging capture missed its target**: the probe's
+    `ENC_DESC[8]/[0xc]` read (0x5e000/0x5e800) are the OUTPUT
+    buffers (hit 2's window shows the 0x5555/0xaaaa entropy-coded
+    payload — useful confirmation in itself), not the ws staging.
+    The real staging pointers are the flow-dump `desc8/descC`
+    (0x3a7a0/0x38010 — the workbuf region) from a DIFFERENT
+    descriptor; the next capture iteration reads that source.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

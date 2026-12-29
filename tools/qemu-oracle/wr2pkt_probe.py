@@ -333,6 +333,23 @@ def run(s, proc, max_stops):
             # words + the head).
             cw_len = int(os.environ.get("C4_DUMP_CWBUF", "160"), 0)
             cw = memread(C + 0x10, cw_len)
+            # The ws staging windows (round-25 witness need): the
+            # ENC_DESC[8]/[0xc] pointers (Process's wb args — the
+            # C08Run a144/a14c rewrite source) + the key ws offsets
+            # the strategy handlers read (the 0x30 recon row, the
+            # 0x1030 code row, the 0x2030/0x2070 scalars, the 0x27e8
+            # row — the baseline witness's seed map).
+            desc = memread(op.ENC_DESC, 0x10)
+            if desc and len(desc) >= 4:
+                for k, nm in ((2, "wsA"), (3, "wsB")):
+                    p = desc[k] & 0xFFFFFFFF
+                    if not p:
+                        continue
+                    for off, ln in ((0x00, 0x40), (0x1030, 0x20),
+                                    (0x2030, 0x60), (0x27e0, 0x20)):
+                        w = memread(p + off, ln)
+                        print(f"   {nm}+{off:#x}@{p + off:#x}: "
+                              f"{words_hex(w, ln // 4)}")
             io = memread(op.WS_STATE + 0xC, 32)
             c0 = memread(C, 16)              # byte0/bands/comp8/[C+0xc]
             cnt = memread(C + 0x29C8, 48)    # cap(0)..budget(0x29f0): 12 words
