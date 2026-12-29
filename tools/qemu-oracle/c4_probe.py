@@ -393,7 +393,18 @@ def build_body():
     memb(r5+#0x2) = r6
     r6 = #0x1
     memb(r5+#0x0) = r6
-    r0 = #{op.WS_HANDLE:#x}
+""" + (f"""    // C4_CW4: the client WORD4 — the module's process() passes
+    // -0x60 (ch0) / -0x40 (ch1) (round-20 session-5c decode), and
+    // aptX3Encode_Create maps it into state[0x30] (0x49a8). The
+    // allocator (AxBitAlloc_Run_MonoMusic 0x52dc) and BPA (the
+    // 0xbb81=48001 guard at 0x3c44) read state[0x30]: 0 (this
+    // driver's default) and the negative module value take DIFFERENT
+    // branches (the threshold ladder 0x10 vs 0x20; the BPA budget
+    // tier). Knob = the hex word value (0xffffffa0 = -0x60).
+    r5 = #{op.WS_CLIENT:#x}
+    r6 = #{int(os.environ.get("C4_CW4", "0"), 0) & 0xFFFFFFFF:#x}
+    memw(r5+#0x4) = r6
+""" if os.environ.get("C4_CW4") else "") + f"""    r0 = #{op.WS_HANDLE:#x}
     r1 = #{op.WS_CLIENT:#x}
     r2 = #{op.WS_CAPX:#x}
     r3 = #{op.WS_STATE:#x}
