@@ -4843,6 +4843,35 @@ framing are all witness-exact.
     fake io[8] hides), upgrade the mirror witness to it, then the
     packetization mapping.
 
+23. **The operating-point Process-input capture — the witness
+    ground truth (round 20)**. The `C4_DUMP_CWBUF` knob (the 0xc890
+    dump window widens to 512 words) + the COMP=480/S24/CW4 stack
+    captured all seven Process calls:
+
+    - per frame: ONE pump (n=480 words — io[4] += 8·480 = 0xF00) +
+      TWO Process calls; cap = N = pend = 0x1e0 (480), d29dc=0x1e0,
+      d29e0=0, cons=0, budget=0xbe20, nmask ([C+0x29f8]) = 8;
+      bands=1, comp8=0x14;
+    - **the pump reads TWO slots**: the driver plants only the
+      current frame's slot, so cwbuf words 20..259 hold the S24 ramp
+      `j·0x6100<<6` (stride-2 src = even words) and words 260..499
+      read the UNPLANTED next slot (zeros) — an oracle io-model
+      artifact, not vendor behaviour (the real producer advances
+      io consistently);
+    - **FT flips between the frame's two Process calls** (f0:
+      0x11 then 0x10) — the mode byte is live state, not fixed;
+      rsw22f4[0] evolves 0 → 2 → 0x10 → 2 … (the quantize/write-back
+      output landing per call);
+    - io[0] advances 0x780/frame as before; io[3] = −io[0]; the
+      io struct carries the extended fields (io[0x24] = −0x60 = the
+      client word4 mapped by aptX3Encode_Create).
+
+    The mirror witness upgrade this enables: the operating-point
+    steady test must model n=480 pump words, the two-call frame
+    structure with the FT flip, budget 0xbe20, and the write-back
+    evolution — the sizes in QuantBufs (cwbuf/ops/wb windows) need a
+    review against 480-word frames before the test lands.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

@@ -327,11 +327,16 @@ def run(s, proc, max_stops):
         # region, the io struct (state+0xc) and the composer counter
         # fields. This pins the pump's addressing + FIFO mechanics.
         if pc == 0xC890 or pc == 0xC734:
-            cw = memread(C + 0x10, 160)      # 40 words: band 0 + the code matrix
+            # The CWBuf window: 40 words for the baseline c=8 route;
+            # C4_DUMP_CWBUF widens it (the COMP=480 operating point
+            # pumps 480 words per Process — 0x7c0 bytes covers 480
+            # words + the head).
+            cw_len = int(os.environ.get("C4_DUMP_CWBUF", "160"), 0)
+            cw = memread(C + 0x10, cw_len)
             io = memread(op.WS_STATE + 0xC, 32)
             c0 = memread(C, 16)              # byte0/bands/comp8/[C+0xc]
             cnt = memread(C + 0x29C8, 48)    # cap(0)..budget(0x29f0): 12 words
-            print(f"   cwbuf: {words_hex(cw, 40)}")
+            print(f"   cwbuf: {words_hex(cw, cw_len // 4)}")
             print(f"   io:    {words_hex(io, 8)}")
             b0 = c0[0] & 0xFF if c0 else -1
             print(f"   ctrs:  byte0={b0:#x} bands={c0[1] if len(c0) > 1 else -1} "
