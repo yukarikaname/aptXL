@@ -4454,17 +4454,56 @@ insensitive with the zero record).
     the vendor's tail-dispatch order (write-back → drive) reproduced
     across the two calls.
 
-Remaining for the full session: the PCM front's CWBuf FIFO
-bookkeeping — the pump addressing, the quantize path and the drive
-are all witness-verified now, but the f2+ pump-dst shift (pend=−8,
-unproducible from the modelled OnChunkComplete roll), the io[4]
-cursor reset between pumps, and the sample-row addressing (the row
-FOLLOWS the pump dst — the steady test seeds the PCM row at C+0x60
-while the captured cwbuf[20..28] is zero) are unresolved: the
-watchpoint dumps are ambiguous under QEMU's rollback semantics. The
-single-step harness through the OCC region (0xb740) is the next
-instrument. `SteadyFrameEncoder`'s `FrameInputs` front stays
-caller-driven until then; the frame chain itself is fully computed.
+13. **The CWBuf FIFO brackets — the entry capture resolves the three
+    open pump mysteries (round 19)**. The Z0 probe at **0xc734
+    (the ComprRun ENTRY — pre-pump)** paired with the 0xc890
+    (Process-call-site) dumps brackets every pump's bookkeeping with
+    NO watchpoint rollback ambiguity. Seven hits = the seven Process
+    rounds (f0×1, f1–f3×2; io[0] advances 0x52000→0x52780→0x52f00→
+    0x53680, exactly one 0x780 ring frame per round). Findings, all
+    invariant across the seven entries:
+
+    - **pend = 0 at every entry** (cnt[7] = C+0x29e4). pend is a
+      per-call pump OUTPUT: 0 entering → 8 at the Process call
+      (0xc890) → reset by the tail. The "pend = −8 from f2+" reading
+      was a watchpoint-dump rollback artifact — REFUTED.
+    - **io[4] = 0 at every entry.** The "cursor reset between pumps"
+      is structural: ComprRun is always entered with the byte cursor
+      zeroed. io[3] = −io[0] exactly (the negative ring pointer — the
+      relative limit), advancing −0x780 per round with io[0].
+    - **comp8 = 0x14 = 20 at every entry** → the pump-dst formula
+      C+0x10 + comp8·4 + i·(byte0·4) (byte0=1) lands the pump window
+      at **C+0x60..C+0x7c** — the SAME words the Process write-back
+      fills with the code matrix ([20..28] in the C+0x10-based dump
+      window). The "f2+ pump-dst shift to [12..20]" and the
+      "sample-row follows the pump dst" mysteries were the old dump
+      base (0x448f0) mis-indexed against the C+0x10 base — the entry
+      window shows [20]=0x10, [21..27]=0 at every entry because the
+      previous call's write-back OVERWROTE the pump words. No shift
+      exists; REFUTED.
+    - The invariant residue below the pump window: word[13]=1,
+      [17]=0x12, [18]=0x12, [19]=0x7fff7f00 (C+0x44/0x54/0x58/0x5c) —
+      constants for the mirror. C+0x22f4[0]=0x10 is pre-seeded by f0's
+      processing (the write-back SOURCE region, round-15w). The
+      counters: C+0x21b0=8, C+0x21b4 = 9 at the f1 round (the
+      countdown), C+0x21d0 steps 0xa→9 per pump call, mask
+      C+0x21e0=0x1c0 ✓, C+0x21c4=1; the band-0 record grows from one
+      (0xf4, 8, −1) triple (f0) to the six triples at words 23..40
+      (f1+) — the a038 init loop's first-call effect, matching the
+      point-11 capture.
+
+    With the FIFO brackets closed, the steady route's front is fully
+    computable: ring slot k → pump (src = io[0]+8·i, dst = C+0x60+4·i,
+    word = src16 << 6) → Process (run_drive=false) → write-back →
+    grice_c10_drive on the C+0x60 window → framing chain. The
+    `SteadyFrameEncoder` front moves from caller-driven `FrameInputs`
+    to the computed chain (encoder.rs).
+
+Remaining for the full session: the product-side wiring — the
+computed front in `SteadyFrameEncoder` (this round's unblock) and the
+Linux PipeWire codec plugin consuming the Rust encode API. The
+vendor-side decode is complete: pump, quantize, write-back, drive and
+framing are all witness-exact.
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 

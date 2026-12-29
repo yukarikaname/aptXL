@@ -286,10 +286,12 @@ def run(s, proc, max_stops):
             print(f"   arg3(desc): {words_hex(ad, 7)}")
         # The PUMP witness (0xc890 = the ComprRun Process-call site:
         # post-pump, PRE-quantize — the round-15w in-place write-back
-        # has not run yet): the CWBuf region, the io struct (state+0xc)
-        # and the composer counter fields. This pins the pump's
-        # caller-supplied addressing (src/dst offsets + stride).
-        if pc == 0xC890:
+        # has not run yet; 0xc734 = the ComprRun ENTRY: pre-pump — the
+        # pair brackets every pump's bookkeeping (pend/io[4]/comp8/
+        # cwbuf) without watchpoint-rollback ambiguity): the CWBuf
+        # region, the io struct (state+0xc) and the composer counter
+        # fields. This pins the pump's addressing + FIFO mechanics.
+        if pc == 0xC890 or pc == 0xC734:
             cw = memread(C + 0x10, 160)      # 40 words: band 0 + the code matrix
             io = memread(op.WS_STATE + 0xC, 32)
             c0 = memread(C, 16)              # byte0/bands/comp8/[C+0xc]
