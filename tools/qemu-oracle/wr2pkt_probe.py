@@ -123,10 +123,17 @@ def main():
         op.sh([op._tool("llvm-objcopy"), "-O", "binary", oo, dp])
         flat = op.merge_image_driver(image, dp)
         open(ip, "wb").write(flat)
+        qemu_args = [op.QEMU, "-machine", "virt",
+                    "-device", f"loader,file={ip},addr=0x0",
+                    "-display", "none", "-S", "-gdb", f"tcp::{port}"]
+        # QEMU_INASM=<path>: the TB-translation log — control-flow
+        # ground truth for the region walks (a translated TB proves
+        # execution reached it; the Z0 packet-head quirk cannot).
+        inasm = os.environ.get("QEMU_INASM")
+        if inasm:
+            qemu_args += ["-d", "in_asm", "-D", inasm]
         proc = subprocess.Popen(
-            [op.QEMU, "-machine", "virt",
-             "-device", f"loader,file={ip},addr=0x0",
-             "-display", "none", "-S", "-gdb", f"tcp::{port}"],
+            qemu_args,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         s = None
         for _ in range(20):
@@ -284,6 +291,34 @@ def run(s, proc, max_stops):
         if pc == 0x6F30:
             ad = memread(r2 & 0xFFFFFFFF, 28)
             print(f"   arg3(desc): {words_hex(ad, 7)}")
+        # The CMFB analysis capture (0x5f60 = CmfbPRPDAnalysisFilter8Bands
+        # entry, round-20 point 21): r0 = the analysis state, r1/r2 = the
+        # per-input descriptor structs (fields +0/+4/+8/+0x18 per the
+        # prologue decode) — dump the structs, the ring bookkeeping
+        # (state+0x848/0x84c/0x854) and the windows the struct words
+        # point into (the prototype/coeff streams the runners consume).
+        if pc == 0x5F60:
+            r2v = (w[2] if len(w) > 2 else 0) & 0xFFFFFFFF
+            r3v = (w[3] if len(w) > 3 else 0) & 0xFFFFFFFF
+            print(f"            r2={r2v:#x} r3={r3v:#x}")
+            st = memread(r0 & 0xFFFFFFFF, 0x40)
+            ring = memread((r0 & 0xFFFFFFFF) + 0x848, 0x18)
+            i1 = memread(r1 & 0xFFFFFFFF, 0x20)
+            i2 = memread(r2v, 0x20)
+            print(f"   anlst : {words_hex(st, 16)}")
+            print(f"   ring  : {words_hex(ring, 6)}")
+            print(f"   in1   : {words_hex(i1, 8)}")
+            print(f"   in2   : {words_hex(i2, 8)}")
+            for nm, base in (("in1", i1), ("in2", i2)):
+                for k in (0, 1):
+                    if not base or len(base) <= k:
+                        continue
+                    p = base[k] & 0xFFFFFFFF
+                    # a workspace-shaped pointer only (the capture
+                    # layout is 0x38000..0x60000)
+                    if 0x30000 <= p < 0x62000:
+                        win = memread(p, 64)
+                        print(f"   {nm}[{k:#x}]@{p:#x}: {words_hex(win, 16)}")
         # The PUMP witness (0xc890 = the ComprRun Process-call site:
         # post-pump, PRE-quantize — the round-15w in-place write-back
         # has not run yet; 0xc734 = the ComprRun ENTRY: pre-pump — the
