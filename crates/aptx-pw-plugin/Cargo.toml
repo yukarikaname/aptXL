@@ -1,0 +1,23 @@
+[package]
+name = "aptx-pw-plugin"
+description = "aptX Adaptive/Lossless (R3) PipeWire bluez5 codec plugin — the spa shim over aptx-pwcodec"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+# The plugin is the cdylib (installed as
+# ~/.local/lib/spa-0.2/bluez5/libspa-codec-bluez5-aptx.so); the rlib
+# exists so the workspace builds/tests everywhere (the C half only
+# compiles on Linux — see build.rs).
+crate-type = ["cdylib", "rlib"]
+
+# The encoder dependency is Linux-only: the C half (and the backend
+# it links) exists only on a PipeWire host; every other platform
+# builds this crate to an empty library (see build.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+aptx-pwcodec = { path = "../aptx-pwcodec" }
+
+[lints]
+workspace = true

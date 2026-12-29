@@ -6,6 +6,7 @@ members = [
     "crates/aptx-bench",
     "crates/aptx-simd",
     "crates/aptx-pwcodec",
+    "crates/aptx-pw-plugin",
 ]
 resolver = "3"
 

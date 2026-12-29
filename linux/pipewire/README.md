@@ -153,6 +153,40 @@ survey cache):
   Our R3 route is capture-verified at 48 kHz — matching theacrat's
   scope, ahead of nobody else's Lossless claim.
 
+### Runtime bring-up (2026-12-29, the owner's Fedora box)
+
+The first plugin `.so` is BUILT and LOADED by stock PipeWire:
+
+- `crates/aptx-pw-plugin`: the C half (vendored 1.6.12
+  `media-codecs.c` skeleton + our `codec_aptx_r3.c` — the owner/alias
+  entries on the borrowed `APTX_HD`/`APTX` ids) + the Rust half
+  (`CodecSession` behind a four-function C ABI). Built in the
+  distrobox `dev` container (pipewire-devel + bluez-libs-devel).
+- **The rustc cdylib version-script gotcha** (found via a fake-cc
+  linker trace): rustc links cdylibs with a generated
+  `--version-script` export whitelist — C symbols outside it are
+  demoted to local and `dlsym` never sees them (`#[no_mangle]` Rust
+  exports DO make it). Fix: the vendored entry is compile-time
+  renamed (`-Dspa_handle_factory_enum=r3_codec_plugin_enum`) and
+  re-exported through a Rust forwarder. The C objects go in as
+  direct link args (an archive's members would all be dropped —
+  nothing references them at link time).
+- **Loaded**: after the installer's drop-in, the wireplumber process
+  maps list `libspa-codec-bluez5-aptx.so` alongside the system
+  codecs — the handle is KEPT, which proves the interface-version-16
+  check passed and both codec entries registered (the loader only
+  retains handles with ≥1 codec). A `ctypes` dlopen + `enum` call
+  returns rc=1 with a live factory before that.
+- **The SPA_PLUGIN_DIR gotcha** (the hard way): the env var REPLACES
+  the whole plugin search path — it is NOT prepended. A user-dir-only
+  value starves the system plugins and wireplumber SEGVs at startup
+  (`can't make support.system handle` → NULL deref in
+  `wp_core_constructed`). The installer's drop-in lists the user dir
+  FIRST (it wins the aptx slot), then the system dir.
+- Still open for the runtime: an Adaptive headset to pair (endpoint +
+  profile verification needs a real sink), and the v2 passthrough
+  dlopen of the system aptX plugin.
+
 ### The honest blocker before the shim produces usable audio
 
 The upstream plugin's encode contract consumes S24 PCM and emits
