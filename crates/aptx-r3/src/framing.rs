@@ -598,8 +598,12 @@ pub struct FramerBegainIn {
     pub type_byte: u8,
     /// `composer[0x29c8]` — the header value field.
     pub h29c8: i32,
-    /// `*composer[0x229c]` — the composer scratch descriptor's base,
-    /// copied to `composer[0x2290]`/`[0x2294]` at the exit bookkeeping.
+    /// `*composer[0x229c]` — the composer scratch descriptor's base:
+    /// the exit bookkeeping (`0x7248`/`0x7250`) stores it at
+    /// `composer[0x2290]`/`[0x2294]` = the composer handle's
+    /// read/write — applied to the `composer` argument by the mirror
+    /// (the in-vivo capture: every Begain exit parks the composer at
+    /// the data base).
     pub composer_sdesc_base: i32,
 }
 
@@ -870,6 +874,20 @@ pub fn framer_begain(
     handle.acc = 0;
     handle.bitpos = 8;
     handle.flush(buf);
+
+    // 0x723c–0x7250: the exit bookkeeping — composer[0x2268]/[0x226c]
+    // = 0 (the composer sdesc's read/write offsets) and
+    // composer[0x2290]/[0x2294] = *composer[0x229c]: the composer
+    // handle's read/write RESET to the scratch descriptor's base. The
+    // in-vivo capture pins it (postbegain.log @0x4540): every Begain
+    // exit parks the composer at {read = write = DATA_BASE} — the
+    // 0x6fa8 flush's wp++ and the stitch's read++ are BOTH overwritten
+    // here, so the drive#1-entry capture {acc=carry, bp, +0, +0}
+    // follows directly.
+    composer.desc.read_off = 0;
+    composer.desc.write_off = 0;
+    composer.read = inp.composer_sdesc_base;
+    composer.write = inp.composer_sdesc_base;
 
     if overlap {
         FramerBegainOut::Overlap {

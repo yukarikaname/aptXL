@@ -43,9 +43,10 @@
 //! This module owns the accumulator chain and the drive/frame ledger
 //! ONLY. The handle carry chain (the per-frame `AxFramerBegain`
 //! transfer of the framer in-flight carry `{acc, bitpos}` onto the
-//! composer handle — caseG3's seed) and the ENC_OUT double-buffer roll
-//! (round 15z) remain caller-driven until their move-sequence probes
-//! land; see `docs/ARCHITECTURE.md` §5.7.
+//! composer handle) is now COMPUTED — the short + overlap routes are
+//! mirrored (`framing::framer_begain`, the `Rf2` fixtures) and the
+//! full-frame test chains them; the ENC_OUT double-buffer roll
+//! (round 15z) is mirrored; see `docs/ARCHITECTURE.md` §5.7/§5.8.
 
 use crate::composer::GriceC10DriveReport;
 
@@ -159,7 +160,9 @@ mod tests {
     use super::*;
     use crate::bitbuf::{BitBuffer, SrcDesc};
     use crate::composer::{GriceC10DriveInputs, GriceC10DriveReport, grice_c10_drive};
-    use crate::framing::{framer_wr2pkt, ola_header};
+    use crate::framing::{
+        FramerBegainIn, FramerBegainOut, framer_begain, framer_wr2pkt, ola_header,
+    };
     use crate::gricewrite::{GriceWriteInputs, RiceWrite};
     use crate::predictorinfo::{PredInfoInputs, PredInfoOp};
     use crate::process::REC_WORDS;
@@ -664,17 +667,22 @@ mod tests {
     }
 
     /// Round 18 — the FULL-FRAME integration: a steady-state (f2/f3)
-    /// frame from the Begain carry seed to the FINAL ENC_OUT, entirely
-    /// through the mirrored primitives: drive#1 (f2d1) → Wr2Pkt#1 →
+    /// frame from the Begain ENTRY state to the FINAL ENC_OUT, entirely
+    /// through the mirrored primitives: Begain (overlap route) →
+    /// drive#1 (f2d1) → Wr2Pkt#1 →
     /// park (bookkeeping zeroing + the WrOLAHdr 8-bit write) → drive#2
     /// (f2d2) → Wr2Pkt#2 → finalize. The FINAL enc must equal the
     /// vendor capture byte-exact: `04008100 24498020 10040092
     /// 80922409`.
     ///
-    /// The Begain front is caller-driven (seeded: enc[0..3] = 00 12 00,
-    /// framer wo=3, handle carry {acc=0x4, bp=2}) pending the carry
-    /// chain resolution. The wo sync rides the drive's PointerUpdate
-    /// (round 18: the real-run target is the composer desc —
+    /// The Begain front is COMPUTED (round 18: the overlap-continuation
+    /// route — `FramerBegainOut::Overlap`): the f2 entry capture seeds
+    /// the composer residue {acc=0, bitpos=6} + the arg3 desc
+    /// {ENC_BASE, 0, 0, 0x800}, and the mirror produces the carry
+    /// {0x4, 2}, the framer wo=3 + the enc[1..3] bytes, and the
+    /// bookkeeping-parked composer handle — no seeded carry anywhere.
+    /// The wo sync rides the drive's PointerUpdate (round 18: the
+    /// real-run target is the composer desc —
     /// `BitBuffer::pointer_update_desc` stores write−base at desc+8 =
     /// wo, which IS the invariant), fed to the framer's desc copy
     /// before each move.
@@ -683,18 +691,10 @@ mod tests {
         const ENC_BASE: i32 = 0x5E000;
         const DATA_BASE: i32 = 0x473C0;
 
-        // The enc: Begain's 3 bytes (reserved 00 + header drain 0x12 +
-        // 00) + the stale enc[3] from the previous frame (the capture
-        // shows it; move #1 overwrites it).
         let mut enc = [0u8; 32];
-        enc[1] = 0x12;
+        // The stale enc[3] from the previous frame (the capture shows
+        // it; move #1 overwrites it).
         enc[3] = 0x04;
-        let mut framer_desc = SrcDesc {
-            base: ENC_BASE,
-            read_off: 0,
-            write_off: 3,
-            x: 0x800,
-        };
         let mut comp_desc = SrcDesc {
             base: DATA_BASE,
             read_off: 0,
@@ -702,15 +702,65 @@ mod tests {
             x: 0xA38,
         };
         let mut data = [0u8; 64];
-        // The handle: the Begain carry seed {acc=0x4, bp=2, write=+0}.
-        let mut handle = BitBuffer::set_buf(&SrcDesc {
+
+        // --- The Begain front (the f2 entry capture: begain_entry.log
+        // hit#3 + begain_desc.log — composer residue {acc=0, bitpos=6}
+        // = 2 used bits, value 00). ---
+        let mut comp_handle = BitBuffer::set_buf(&SrcDesc {
             base: DATA_BASE,
             read_off: 0,
             write_off: 0,
             x: 0xA38,
         });
-        handle.acc = 0x4;
-        handle.bitpos = 2;
+        comp_handle.acc = 0x0;
+        comp_handle.bitpos = 6;
+        let begain = framer_begain(
+            &FramerBegainIn {
+                gate: 1,
+                framer4: 0,
+                desc: SrcDesc {
+                    base: ENC_BASE,
+                    read_off: 0,
+                    write_off: 0,
+                    x: 0x800,
+                },
+                ft: 0x10,
+                type_byte: 0,
+                h29c8: 8,
+                composer_sdesc_base: DATA_BASE,
+            },
+            &mut enc,
+            &mut comp_handle,
+            &mut data,
+        );
+        let (carry, framer_handle) = match begain {
+            FramerBegainOut::Overlap { carry, handle, .. } => (carry, handle),
+            other => panic!("expected Overlap, got {other:?}"),
+        };
+        // The carry: {acc=0x4, bp=2} (the drive#1-entry capture seed).
+        assert_eq!((carry.acc, carry.bitpos), (0x4, 2), "the f2 carry");
+        // The Begain frame-buffer bytes: the stitch-merged prefix
+        // (enc[1] = 0x10 | the flushed residue's top 3 bits — f2's
+        // residue 00 → 0x10; f3's 0x40 → 0x12, the roll replay's
+        // capture) + the header drain (enc[2] = 0x00); the flush byte
+        // itself landed at data[0].
+        assert_eq!(enc[1], 0x10, "the stitch-merged prefix byte");
+        assert_eq!(enc[2], 0x00, "the header drain byte");
+        assert_eq!(data[0], 0x00, "the flushed residue byte");
+        assert_eq!(framer_handle.write, ENC_BASE + 3, "the framer wp");
+        let mut framer_desc = framer_handle.desc;
+        assert_eq!(framer_desc.write_off, 3, "the framer wo");
+        // The drive handle: the composer with the carry — the exit
+        // bookkeeping (0x7248/0x7250) parked read/write at the sdesc
+        // base, over the flush's wp++ / the stitch's read++.
+        let mut handle = comp_handle;
+        handle.acc = carry.acc;
+        handle.bitpos = carry.bitpos as u8;
+        assert_eq!(
+            (handle.acc, handle.bitpos, handle.read, handle.write),
+            (0x4u8, 2, DATA_BASE, DATA_BASE),
+            "the drive#1-entry capture seed"
+        );
 
         // The shared fixture values (the f2/f3 steady-state capture).
         let src = [0x10i32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

@@ -4346,6 +4346,21 @@ insensitive with the zero record).
      base+desc[2] = base each frame; SHORT exits at +2 (reservation
      + header drain), OVERLAP exits at +3 (…+ the stitch byte) — the
      capture's f1/f2-entry +2 and f3-entry +3 match exactly.
+   - **The composer-handle park** (`.scratch/postbegain.log` @0x4540,
+     the instruction after the Begain call): at EVERY Begain exit the
+     composer handle = {acc=carry, bp=carry, read=write=DATA_BASE} —
+     the `0x723c`–`0x7250` bookkeeping zeroes the sdesc offsets
+     (`[0x2268]/[0x226c]`) and stores `*composer[0x229c]` (= the data
+     base) at `[0x2290]/[0x2294]` = the handle's read/write,
+     OVERWRITING the flush's wp++ and the stitch's read++ (the
+     `data[0]` flush byte survives in the data region; the pointers
+     do not). The drive#1-entry capture {4, 2, +0, +0} follows
+     directly — the mirror applies the park (`composer_sdesc_base`),
+     and the full-frame test now chains the COMPUTED Begain front
+     (no seeded carry anywhere). NOTE: the gdbstub Z0 fires on PACKET
+     HEADS only — slot instructions (e.g. the call slots 0x4534 /
+     0xc89c) never stop; probe at the packet head / return address
+     (0x4540, 0xc890).
 
 Remaining for the full session: the pump copy addressing (the
 caller-supplied offsets until the pump-time CWBuf watchpoint lands)

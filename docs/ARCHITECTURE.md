@@ -1376,10 +1376,18 @@ bookkeeping sync + the `ola_header`-shaped 8-bit write.
 `session::tests::session_current_image_f2d1` / `..._f2d2` verify the
 re-captured 43-bit drive fixtures (payload bytes + exit handle state
 exact on the first run), and `session_full_frame_payload_to_enc`
-chains the whole steady-state frame — drive#1 → Wr2Pkt#1 → park →
-drive#2 → Wr2Pkt#2 → finalize — through the mirrored primitives and
-lands the vendor FINAL `04008100 24498020 10040092 80922409`
-byte-exact.
+chains the whole steady-state frame — Begain (the overlap route,
+computed from the f2 entry capture: no seeded carry anywhere) →
+drive#1 → Wr2Pkt#1 → park → drive#2 → Wr2Pkt#2 → finalize — through
+the mirrored primitives and lands the vendor FINAL
+`04008100 24498020 10040092 80922409` byte-exact. The Begain exit's
+composer park is part of the chain: the `0x723c`–`0x7250` bookkeeping
+zeroes the sdesc offsets and stores `*composer[0x229c]` (the data
+base) at `[0x2290]/[0x2294]` = the handle's read/write, overwriting
+the flush's wp++ / the stitch's read++ (the `postbegain.log` @0x4540
+capture: every Begain exit parks the composer at {carry, +0, +0} —
+the drive#1-entry seed follows directly; the `data[0]` flush byte
+survives in the data region, the pointers do not).
 
 **The PointerUpdate decode (0x7be0) resolved the wo-sync invariant
 and the buf[8..12 "discrepancy"]** — one unified formula:
