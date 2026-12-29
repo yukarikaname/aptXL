@@ -202,6 +202,26 @@ impl Op480Packetizer {
         self.frames
     }
 
+    /// The provisional frame-boundary park: the composer restarts at
+    /// the clean entry state (offsets zeroed, handle parked at the
+    /// data base). The vendor's cross-frame rotation runs through the
+    /// buffer-management/zero-fill path (`0x7150` — not mirrored);
+    /// until the op-route Begain capture lands, the session parks
+    /// here between frames so each frame's Begain sees the short-path
+    /// entry (the cross-frame carry is the capture round's item).
+    pub fn park_between_frames(&mut self) {
+        self.comp_desc.read_off = 0;
+        self.comp_desc.write_off = 0;
+        self.composer.desc.read_off = 0;
+        self.composer.desc.write_off = 0;
+        self.composer.read = self.comp_desc.base;
+        self.composer.write = self.comp_desc.base;
+        self.composer.word0 = 0;
+        self.composer.bitoff = 0;
+        self.composer.acc = 0;
+        self.composer.bitpos = 8;
+    }
+
     /// The packet bytes (`enc[0..packet_len]` after the run).
     pub fn packet(&self, len: usize) -> &[u8] {
         &self.enc[..len.min(OP_ENC_CAP)]
@@ -265,7 +285,7 @@ impl Op480Packetizer {
         let d2 = self.drive(inp, 1)?;
         self.sync_ledger(&d2);
         self.wo_sync();
-        let _out2 = framer_wr2pkt(
+        let out2 = framer_wr2pkt(
             inp.gate,
             inp.c29fc,
             &mut self.framer_desc,
@@ -274,6 +294,11 @@ impl Op480Packetizer {
             &mut self.enc,
             &mut self.data,
         );
+        // The handle sync (the degenerate encoder's contract — the
+        // cross-frame Begain reads these; dropping them strands the
+        // residue and trips the buffer-management gate next frame).
+        self.composer.read = out2.c2290;
+        self.composer.write = out2.c2294;
 
         // --- 4. The finalize (the WrPadding marker — PROVISIONAL:
         // the degenerate route's rule until the op capture lands). ---
@@ -526,5 +551,65 @@ mod tests {
         let run = pz.run_frame(&inp).expect("zero-code frame ok");
         assert!(run.packet_len >= 2, "the header floor");
         let _ = RING_BASE;
+    }
+}
+
+#[cfg(test)]
+mod dbg_tests {
+    use super::*;
+    use crate::bitbuf::SrcDesc;
+
+    /// Two consecutive frames through one packetizer (the session's
+    /// shape) — the cross-frame carry check.
+    #[test]
+    fn op480_two_frames_carry() {
+        let mut code_a = [0i32; 480];
+        let mut code_b = [0i32; 480];
+        for i in 0..480 {
+            code_a[i] = (i as i32 % 7) * 3 - 9;
+            code_b[i] = -((i as i32 % 11) * 5) + 25;
+        }
+        let chunk_table = [(0, 1); OP_CHUNK_TABLE_LEN];
+        let gates = [0x10i32, 0];
+        let strats = [1u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        let recs: [&[i32]; 2] = [&[], &[]];
+        let begain_desc = SrcDesc {
+            base: 0x5E000,
+            read_off: 0,
+            write_off: 0,
+            x: 0x800,
+        };
+        let mut pz = Op480Packetizer::new(0x5E000, 0x473C0, 0xA38);
+        for f in 0..2 {
+            let inp = Op480FrameInputs {
+                begain_desc,
+                sdesc_base: 0x473C0,
+                gate: 0,
+                c29fc: 1,
+                fts: [0x11, 0x10],
+                type_byte: 0,
+                h29c8: 0x1E0,
+                fields: [0x11, 0x10],
+                bands: 1,
+                count: 480,
+                stride: 1,
+                codes: [&code_a, &code_b],
+                gates: &gates,
+                strats: &strats,
+                sym: &sym,
+                table: &table,
+                recs: &recs,
+                chunk_table: &chunk_table,
+                m22d4: 0,
+                m22d8: 0,
+                cnts: [(0, 0), (0, 0)],
+            };
+            let run = pz.run_frame(&inp).expect("frame");
+            assert!(run.packet_len > 16, "frame {f} non-degenerate");
+            // The provisional frame-boundary park (see the method).
+            pz.park_between_frames();
+        }
     }
 }

@@ -12,51 +12,60 @@
 //!   sbc/sbc_xq pattern; the owner binds on connect because it is the
 //!   entry with `fill_caps` — ADR 0003/0004 of the reference design);
 //! * **Rust** (this file): the encode backend behind the C ABI —
-//!   S24 stereo PCM in, R3 packets out, through `CodecSession`
-//!   (ring-slot staging → pump → quantize Process → code write-back →
-//!   Begain/drive/Wr2Pkt → packet).
+//!   S24 stereo PCM in, real multi-band R3 packets out, through
+//!   [`CodecSession480`] (the operating-point chain: two-call front
+//!   with the strategies 1/2 mirror → WBA/field-write drives →
+//!   Wr2Pkt → the vendor-shaped packet).
 //!
 //! The encoder itself never sees C: the boundary is the four exported
 //! functions below, and the C side owns the spa ABI.
 //!
-//! # v1 status (documented boundaries)
+//! # v2 status (documented boundaries)
 //!
-//! * The route is 48 kHz stereo only (the capture-verified R3 scope);
-//! * the wire packetization maps one session slot (480 stereo frames
-//!   = 10 ms — the LL wire timing) to one R3 packet; the real-audio
-//!   frame mapping (LL 360 B / 10 ms, HD 668 B / 12 ms targets) lands
-//!   with the packetization round;
+//! * the route is 48 kHz stereo, the operating point (COMP=480):
+//!   one encode block = one 20 ms frame (2 × 10 ms halves, the
+//!   FT 0x11 → 0x10 flip);
+//! * the packets are the REAL multi-band payloads (the round-20/21
+//!   mirrors), not the degenerate 16-byte steady packet — the wire
+//!   shape (header + Rice/Golomb payload + WrPadding markers) matches
+//!   the vendor COMP=480 OUT capture's structure; the byte-exact
+//!   alignment lands with the nu_dq table extraction (the tables are
+//!   caller-injected — [`placeholder_tables`] exercises the chain
+//!   until then);
+//! * the cross-frame Begain carry is provisional (the per-frame
+//!   park — the vendor's buffer-management rotation, 0x7150, is the
+//!   op-route capture round's item);
 //! * no passthrough dlopen of the system aptX plugin yet — on a
 //!   non-Adaptive headset the aptX/aptX-HD profiles are simply absent
 //!   (AAC/SBC/LDAC unaffected). The passthrough is the next shim step.
 
-/// The PCM bytes one encode block consumes: one session slot = 480
-/// stereo frames of S24_LE (6 bytes per frame) = 2880 bytes.
+/// The PCM bytes one encode block consumes: one operating-point
+/// frame = 960 stereo frames of S24_LE (6 bytes per frame) = 5760
+/// bytes.
 #[cfg(target_os = "linux")]
-pub const BLOCK_SIZE: usize = 2880;
+pub const BLOCK_SIZE: usize = 5760;
 
 /// The encode backend + the C ABI surface (Linux only — the plugin
 /// loads on a PipeWire host; every other platform builds this crate
 /// to an empty library).
 #[cfg(target_os = "linux")]
 mod plugin {
-    use aptx_pwcodec::{CodecSession, PACKET_BYTES};
+    use aptx_pwcodec::{CodecSession480, placeholder_tables};
 
-    /// The backend state: the codec session + the packet queue for
-    /// packets the output buffer could not take yet.
+    /// The backend state: the operating-point codec session.
     pub struct R3Backend {
-        session: CodecSession,
-        out: Vec<u8>,
+        session: CodecSession480,
     }
 
-    /// Create a backend (a fresh steady-window session — see the
-    /// `aptx_pwcodec` docs for the attach point).
+    /// Create a backend (a fresh operating-point session with the
+    /// placeholder quantiser tables — the real nu_dq injection is the
+    /// table-extraction round's item; see the module docs).
     #[unsafe(no_mangle)]
     pub extern "C" fn aptx_r3_backend_new() -> *mut R3Backend {
-        Box::into_raw(Box::new(R3Backend {
-            session: CodecSession::new(),
-            out: Vec::new(),
-        }))
+        match CodecSession480::new(placeholder_tables()) {
+            Ok(session) => Box::into_raw(Box::new(R3Backend { session })),
+            Err(_) => core::ptr::null_mut(),
+        }
     }
 
     /// Free a backend.
@@ -95,15 +104,14 @@ mod plugin {
         unsafe { impl_enum(factory, index) }
     }
 
-    /// Encode one block: S24_LE stereo-interleaved PCM in, R3 packets
-    /// out.
+    /// Encode one block: S24_LE stereo-interleaved PCM in, real
+    /// multi-band R3 packets out.
     ///
     /// Returns the bytes consumed from `src` (the aligned prefix —
     /// whole stereo frames only), or a negative errno. `*dst_out`
-    /// receives the bytes written to `dst`; `*need_flush` is 1 when
-    /// at least one packet was produced (the sink may close the
-    /// packet window), 0 otherwise. Queued packets from earlier calls
-    /// drain first.
+    /// receives the packet bytes written to `dst` (back-to-back, the
+    /// v1 header-less wire); `*need_flush` is 1 when at least one
+    /// packet was produced, 0 otherwise.
     ///
     /// # Safety
     /// `b` must be a live backend pointer; `src`/`dst` must be valid
@@ -152,25 +160,19 @@ mod plugin {
             }
         }
 
-        // Run the session (the slot staging completes at 960 samples
-        // → one packet per completed slot) and queue the packets.
-        let scratch_cap = (pcm.len() / 960) * PACKET_BYTES;
-        let mut scratch = vec![0u8; scratch_cap];
-        match backend.session.push(&pcm, &mut scratch) {
-            Ok(n) => {
-                backend.out.extend_from_slice(&scratch[..n * PACKET_BYTES]);
-            }
-            Err(_) => return -(libc_einval()),
+        // Run the session (the frame staging completes at 1920 s16
+        // samples = 960 stereo frames → one packet per completed
+        // frame) and drain the queue into dst.
+        let mut empty: [u8; 0] = [];
+        if backend.session.push(&pcm, &mut empty).is_err() {
+            return -(libc_einval());
         }
-
-        // Copy out (packet-queued bytes first).
-        let take = backend.out.len().min(dst_len);
+        let dst_slice = unsafe { core::slice::from_raw_parts_mut(dst, dst_len) };
+        let take = backend.session.drain(dst_slice);
         unsafe {
-            core::ptr::copy_nonoverlapping(backend.out.as_ptr(), dst, take);
             *dst_out = take;
             *need_flush = if take > 0 { 1 } else { 0 };
         }
-        backend.out.drain(..take);
 
         consumed as isize
     }

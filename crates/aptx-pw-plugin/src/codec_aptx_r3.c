@@ -19,9 +19,10 @@
  *    route, so the frequency table carries 48000 only.
  *
  * The encode backend is the Rust crate (src/lib.rs): S24 stereo PCM
- * in, R3 packets out through CodecSession. The wire packetization
- * (LL 360 B / 10 ms, HD 668 B / 12 ms targets) lands with the
- * packetization round; v1 emits one R3 packet per 10 ms slot.
+ * in, real multi-band R3 packets out through CodecSession480 (the
+ * operating-point chain: two-call front → WBA/field-write drives →
+ * Wr2Pkt). v2 emits one vendor-shaped packet per 20 ms frame; the
+ * byte-exact alignment lands with the nu_dq table extraction.
  *
  * TODO (v2): the passthrough dlopen of the system aptX plugin (the
  * real aptx_ll/aptx_ll_duplex codecs exported after ours) — without
@@ -206,9 +207,10 @@ static int codec_get_block_size(void *data)
 
 static uint64_t codec_get_interval(void *data)
 {
-	/* One 10 ms slot per packet — the LL wire timing the reference
-	 * designs measured (360 B / 10.0 ms). */
-	return 10000000ull;
+	/* One operating-point frame per packet: 2 × 10 ms halves
+	 * (960 stereo frames = 20 ms at 48 kHz — the COMP=480 route's
+	 * two-call frame). */
+	return 20000000ull;
 }
 
 static int codec_start_encode(void *data,

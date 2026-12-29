@@ -50,6 +50,10 @@ use aptx_r3::{
     SteadyFrameEncoder,
 };
 
+pub mod session480;
+
+pub use session480::{CodecSession480, Session480Error, placeholder_tables};
+
 /// The capture's ring base (the ENC_RING address — the mirror's slot
 /// addressing anchor; all pump offsets are relative).
 pub const RING_BASE: i32 = 0x52000;

@@ -802,6 +802,14 @@ impl<'t> Op480Front<'t> {
         })
     }
 
+    /// Reset the ring cursor to zero (the product sessions re-stage
+    /// one frame window per frame — the ring is cleared between
+    /// frames, so the cursor restarts; the vendor's monotonic
+    /// advance stays the oracle's).
+    pub fn reset_cursor(&mut self) {
+        self.ring_word = 0;
+    }
+
     /// The frame's two code-matrix halves (the packetizer's drive
     /// sources — call1's snapshot + the live write-back window).
     pub fn code_matrices(&self) -> Op480CodeMatrices<'_> {
