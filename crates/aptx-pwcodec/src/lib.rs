@@ -50,6 +50,7 @@ use aptx_r3::{
     SteadyFrameEncoder,
 };
 
+pub mod body_seam;
 pub mod session480;
 
 pub use session480::{CodecSession480, Session480Error, placeholder_tables};
