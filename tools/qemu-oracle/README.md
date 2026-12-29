@@ -4583,6 +4583,44 @@ framing are all witness-exact.
     parameter decode (which value the ADAPTIVE/lossless profile
     actually ships).
 
+15. **E2-1 done: the 0x10 writer identified — the allocator is REAL,
+    and the budget struct is the state self-pointer (round 20)**.
+    The Z2 watchpoint at 0x46bdc (C+0x22f4) with WP_VALFILTER caught
+    the transition: `[C+0x22f4] = 0x10` is written by
+    **`AxBitAlloc_Run_MonoMusic` (0x52d0) at entry** — the FT-byte
+    branch `memb(C+0x12a5)`: FT==0x10 → store 0x10 (the mode marker
+    word; FT≠0x10 → 0x7d01 via the 0x5770 path) — called from
+    **AxCompressorProcess (0xc53c, return address 0xc540)**. So the
+    code matrix's `[0x10, 0×7]` is the genuine bit-allocator output
+    for the 8-word band-0 chunk — the chain is NOT stubbed at the
+    allocator; the degeneracy is the OPERATING POINT (cap=8, one
+    band, 16-bit-planted format), exactly the E2 thesis.
+
+    The allocator's inputs, decoded from its prologue:
+    - `r2 = [C+0x2a00]` — the budget-struct pointer; **it IS the
+      WS_STATE base** (self-pointer): written by
+      **`AxEncCfgMgtSetCfg` (0x48c0) at 0x49b8** (`memw(r18+0x32e8)
+      = r18`; note C+0x2a00 = state+0x32e8). The same setup pass
+      maps the per-channel CLIENT struct into state: `state[0x34] =
+      client byte0` (profile), `state[0x2c] = client byte2`,
+      `state[0x30] = client word4` (the per-frame count/rate scale —
+      the allocator's `memw(budget+0x30)`), `[C+0x2a08] =
+      AxCompressorCreate` result;
+    - the allocator compares `[budget+0x38]` (halfword) against
+      **0x87** and `state[0x30]` against the threshold ladder
+      **0x10 / 0xac45 / 0xbb81 (= 48001 = 48k+1!) / 0x18 / 0x20** —
+      rate-driven selection (the 0xbb81 constant also appears in the
+      setup's rate compare at 0x49a4);
+    - the band loop reads `[C+0x21e8+4·band]` (the per-band
+      allocation input) against a table byte.
+
+    E2 refinement: `state[0x38]`'s writer is NOT a halfword store
+    (9 word-store candidates at +0x38 across the lib — watchpoint
+    next run), and the client-word4 semantics (rate vs buffer
+    offset: session 5c saw -0x60/-0x40 there) must be pinned before
+    the COMP-scale sweep. Then: S24 re-plant + pump re-witness +
+    AxCWBuf_Reset's 20-byte conversion decode.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
