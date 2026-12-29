@@ -163,6 +163,7 @@ mod front;
 mod grice;
 mod gricec10;
 mod gricewrite;
+mod packetize;
 mod pipeline;
 mod predictorinfo;
 mod process;
@@ -195,10 +196,16 @@ pub use framing::{
     Wr2PktOut, bit_buffer_move, buf_move_with_limit, framer_begain, framer_build_ext_packet,
     framer_wr_padding, framer_wr2pkt, ola_header,
 };
-pub use front::{FrontError, FrontProducts, Op480Front, Op480Products, QuantFront};
+pub use front::{
+    FrontError, FrontProducts, Op480CodeMatrices, Op480Front, Op480Products, QuantFront,
+};
 pub use grice::{GriceError, GriceSetupReport, grice_setup};
 pub use gricec10::{GriceC10Branch, grice_c10_branch};
 pub use gricewrite::{GriceWriteError, GriceWriteInputs, RiceWrite, grice_write};
+pub use packetize::{
+    OP_CHUNK_TABLE_LEN, OP_DATA_CAP, OP_ENC_CAP, Op480FrameInputs, Op480FrameRun, Op480Packetizer,
+    PacketizeError,
+};
 pub use pipeline::{FeedOp, FeedState, feed_frame, setup_input_audio_block_queued};
 pub use predictorinfo::{PredInfoError, PredInfoInputs, PredInfoOp, predictor_info};
 pub use process::{

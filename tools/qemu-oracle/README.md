@@ -5058,6 +5058,36 @@ framing are all witness-exact.
     the remaining work is the `r3fix.rs` wiring module and the test
     itself.
 
+30. **The packetization stage lands — and the FT=0x11 drive gap is
+    named (round 21)**. `packetize.rs` (`Op480Packetizer`) chains the
+    vendor-verified framing primitives at the operating-point geometry
+    (data 0x780 / enc 0x800, the two-drive per-frame structure with
+    the Begain carry, wo syncs, Wr2Pkt drains and the park): the
+    structural tests run n=480 end-to-end (non-degenerate packet,
+    0x81/0x80 markers, determinism) — the degenerate
+    `SteadyFrameEncoder`'s 32/64-byte windows are left behind.
+
+    The test initially failed with `Drive(WriterBitAllocationUnsupported)`
+    at ft=0x11 — the decode lands the missing piece: the drive's b408
+    branch (`FT = memb(comp+0x12a5)`) routes **FT=0x11 to
+    `AxPackerCfg04_WriterBitAllocation` (0x73d4)** — the unmirrored
+    packer. This does NOT contradict point 22: that correction was
+    about the ComprRun 0xc768 mode check (`FT & ~1 == 0x10` holds for
+    0x11 → the GRice pump route), while b40c is a SUB-branch inside
+    the drive. The operating-point frame therefore splits:
+
+    - **call 2 (FT=0x10)**: the mirrored GRice FieldWrite path — the
+      packetizer runs it today;
+    - **call 1 (FT=0x11)**: WriterBitAllocation — whose live chain the
+      session-7 captures already located (0x73d4 → GolombRiceEncode
+      0x7400 on the composer[4]==1 path → BitWr_Write; the ring-writer
+      watchpoint caught its tail call at 0x74b0). Mirroring it is the
+      next decode target for the byte-exact packet.
+
+    Remaining byte-exactness gaps (all flagged in the module): the
+    real nu_dq tables (the codes), the commit-block staging (the
+    wb_src flow) and the op-route Begain/Wr2Pkt parameter capture.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

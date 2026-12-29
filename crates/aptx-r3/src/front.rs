@@ -462,6 +462,17 @@ pub struct Op480Products {
     pub n: usize,
 }
 
+/// The two code-matrix halves of a frame (the product chain feeds
+/// them to the packetizer's two drives — the write-back window is
+/// overwritten per call, so the first half is snapshotted).
+#[derive(Debug, Clone, Copy)]
+pub struct Op480CodeMatrices<'a> {
+    /// The first call's write-back window (`wb_dst[0..480]`).
+    pub call1: &'a [i32],
+    /// The second call's write-back window (`wb_dst[0..480]`).
+    pub call2: &'a [i32],
+}
+
 /// The operating-point quantize front. The quantiser's tables are
 /// caller-injected (`'t`) per the repo rule — the front owns the
 /// quantiser state, the sample/code/recon/hist windows and the ws
@@ -493,6 +504,10 @@ pub struct Op480Front<'t> {
     // --- the ring ledger ---
     ring_word: usize,
     frames: u32,
+    /// The first call's write-back snapshot (the product chain feeds
+    /// both halves to the packetizer; `wb_dst` is overwritten per
+    /// call).
+    code_a: [i32; 512],
     // --- the drive scratch (`run_drive = false`) ---
     folded: [i32; 64],
     sums: [u64; 64],
@@ -578,6 +593,7 @@ impl<'t> Op480Front<'t> {
             wb_src_pat,
             ring_word: 0,
             frames: 0,
+            code_a: [0; 512],
             folded: [0; 64],
             sums: [0; 64],
             k_bytes: [0; 4],
@@ -765,6 +781,12 @@ impl<'t> Op480Front<'t> {
                 },
             };
             last_report = Some(compressor_process(&mut inp).map_err(FrontError::Process)?);
+            if k == 0 {
+                // The first half's write-back snapshot (the product
+                // chain's drive#1 source).
+                let n = OP_CAP as usize;
+                self.code_a[..n].copy_from_slice(&self.qb.wb_dst[..n]);
+            }
         }
         self.ring_word += 2 * OP_RING_WORDS_PER_CALL;
         self.frames += 1;
@@ -776,6 +798,15 @@ impl<'t> Op480Front<'t> {
             mask_after: self.qb.mask,
             n: OP_CAP as usize,
         })
+    }
+
+    /// The frame's two code-matrix halves (the packetizer's drive
+    /// sources — call1's snapshot + the live write-back window).
+    pub fn code_matrices(&self) -> Op480CodeMatrices<'_> {
+        Op480CodeMatrices {
+            call1: &self.code_a[..OP_CAP as usize],
+            call2: self.code_window(),
+        }
     }
 
     /// The code matrix window (`wb_dst[0..480]` — the second call's
