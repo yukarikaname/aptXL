@@ -80,6 +80,42 @@ Completed against the owner's Fedora 45 box (pipewire 1.6.12, bluez
 - **Host state**: no aptX plugin shipped (the gap we fill); LDAC/
   AAC/OPUS/SBC present; pipewire+wireplumber run as USER services.
 
+### The landscape (2026-12-29 survey) — the route is validated, the
+### plumbing priors are free
+
+Upstream's aptX plugin backend (libfreeaptx, LGPL-2.1+) covers
+**classic aptX + aptX HD only** — no Adaptive, no Lossless
+(confirmed by the library's own docs). But three active 2026
+projects do exactly what this repo does (Rust encoder + spa codec
+plugin), and they hand us the priors we were about to spend rounds
+on:
+
+- **theacrat/aptx-linux** — pure-Rust encoder ("bit-exact against
+  the vectors"), spa cdylib on `SPA_VERSION_BLUEZ5_CODEC_MEDIA` 16 /
+  PipeWire 1.6.x (the version we pinned), tested BlueZ 5.87 +
+  WirePlumber 0.5. THE key prior: PipeWire 1.6 loads codec plugins
+  from a FIXED filename list and only offers codec ids in
+  `enum spa_bluetooth_audio_codec` — Adaptive is in neither. Their
+  slot mechanism (ADR 0002/0004): install as
+  `~/.local/lib/spa-0.2/bluez5/libspa-codec-bluez5-aptx.so` (the
+  user dir wins the load order), BORROW the aptX / aptX-HD codec
+  ids, and dlopen the real system plugin for passthrough of the
+  codecs we don't replace. This solves the negotiation problem
+  without patching PipeWire.
+- **AKS-Logic/aptx-adaptive-linux** — Auto+LL+HQ profiles; LL =
+  48 kHz **348-byte frames**, Hi-Res = 48 kHz **656-byte HQ frames**
+  via a "vendored R2 encoder under QEMU" — the same oracle
+  methodology as this repo, one encoder generation behind (R2 vs
+  our R3). Tested on a Bose QC Ultra. Their frame sizes are the
+  real-audio packetization ground truth.
+- **arkq/openaptx PR #12** — the bluez-alsa author's Adaptive
+  attempt (2026-09), not yet hardware-tested.
+
+Differentiation: none of them ships Lossless (FT 0x10), and none
+has instruction-level vendor-bit-exact validation of the R3 family
+(theirs is vector-exact or R2-vendored). The plan absorbs their
+plumbing (slot/borrow/passthrough, frame sizes) with our encoder.
+
 ### The honest blocker before the shim produces usable audio
 
 The upstream plugin's encode contract consumes S24 PCM and emits
