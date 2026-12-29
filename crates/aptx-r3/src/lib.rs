@@ -202,11 +202,11 @@ pub use gricewrite::{GriceWriteError, GriceWriteInputs, RiceWrite, grice_write};
 pub use pipeline::{FeedOp, FeedState, feed_frame, setup_input_audio_block_queued};
 pub use predictorinfo::{PredInfoError, PredInfoInputs, PredInfoOp, predictor_info};
 pub use process::{
-    ChunkCompleteInputs, ProcessError, ProcessInputs, ProcessReport, QuantBufs, REC_WORDS,
-    compressor_process, on_chunk_complete,
+    ChunkCompleteInputs, ProcessError, ProcessInputs, ProcessReport, QuantBufs, R3FixExec,
+    REC_WORDS, compressor_process, on_chunk_complete,
 };
 pub use quant::{DeltaState, QuantError, QuantState, QuantTables, R3Quantizer};
-pub use r3fix::{R3FixArgs, R3FixError, R3FixReport, ax_block_r3_fix};
+pub use r3fix::{R3FixArgs, R3FixError, R3FixReport, R3FixWindows, ax_block_r3_fix};
 pub use replay::{ChainOut, ComposerOut, FramerModel, run_framing_chain};
 pub use rice::{
     RiceError, RiceWords, encode_words, read_signed_rice, signed_rice_len, signed_rice_split,

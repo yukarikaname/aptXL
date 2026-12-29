@@ -71,10 +71,13 @@
 //!   fixture must keep the range clear of the modelled fields (the
 //!   probe uses comp[0xc] = 0x40 → the range lands at C+0xc0..C+0x150).
 
+use crate::blockr3q::BandStats;
 use crate::composer::{DriveError, GriceC10DriveInputs, GriceC10DriveReport, grice_c10_drive};
 use crate::entropy::EntropySearchReport;
 use crate::grice::GriceSetupReport;
 use crate::gricec10::GriceC10Branch;
+use crate::quant::{DeltaState, QuantState, R3Quantizer};
+use crate::r3fix::{R3FixArgs, R3FixWindows, ax_block_r3_fix};
 use crate::truk::{TrukArgs, ax_block_truk};
 use crate::trukfix::{TrukFixArgs, ax_block_truk_fix};
 use crate::truklpc::{TrukLpcArgs, ax_block_truk_lpc};
@@ -259,6 +262,43 @@ pub struct QuantAddrs {
     pub field: i32,
 }
 
+/// The caller-injected execution context for the [`ax_block_r3_fix`]
+/// mirror (strategies 1/2). `None` on [`QuantRefs::r3fix`] keeps the
+/// ledger-only behaviour; `Some` runs the real mirror against the
+/// vendor layouts (the tables are caller-injected per the repo rule).
+///
+/// The array windows (codes/recons/hist) are caller-owned i32 slices —
+/// the crate forbids unsafe, so the dispatch copies them into the
+/// vendor byte regions (ws+0x1030 / wb+0x4f88 / wb+0x4f78) and the
+/// final [`BandStats`] into ws+0x14..0x24 around the call.
+pub struct R3FixExec<'a> {
+    /// The caller-injected quantiser (the nu_dq/nu_q/nu_logTable
+    /// tables — never committed).
+    pub quant: &'a mut R3Quantizer<'a>,
+    /// The delta state (the warm-up / update paths).
+    pub delta: &'a mut DeltaState,
+    /// The quantiser state (seeded from the ws+0x26c8 record triple,
+    /// mutated in place).
+    pub state: &'a mut QuantState,
+    /// The per-band block statistics (the R3Q accumulator).
+    pub stats: &'a mut BandStats,
+    /// The predictor order (the MAC tap count). ASSUMPTION (point 28):
+    /// the record's `8` field is the vendor's source.
+    pub order: usize,
+    /// The coefficient window (≥ order words). ASSUMPTION (point 28):
+    /// the template window (ws+0x2030) is the vendor's source.
+    pub coef: &'a [i32],
+    /// The materialised sample row (≥ N words — the pump words ARE the
+    /// quantize row, round 19).
+    pub samples: &'a [i32],
+    /// The code row staging (the vendor's ws+0x1030; ≥ N words).
+    pub codes: &'a mut [i32],
+    /// The recon staging (the vendor's wb+0x4f88; ≥ N words).
+    pub recons: &'a mut [i32],
+    /// The history window (the vendor's wb+0x4f78; ≥ order+N words).
+    pub hist: &'a mut [i32],
+}
+
 /// The quantize-path state (required by the dispatch route and by any
 /// band with gate > 0).
 pub struct QuantRefs<'a> {
@@ -329,6 +369,9 @@ pub struct QuantRefs<'a> {
     /// `axBlock_TRUK_Fix` / `axBlock_TRUK_LPC` (≥ `0x4f88 + 4·N`
     /// bytes). `None` keeps the synthetic ledger-only behaviour.
     pub wb_mem: Option<&'a mut [u8]>,
+    /// The [`R3FixExec`] context for the strategies 1/2 mirror.
+    /// `None` keeps the synthetic ledger-only behaviour.
+    pub r3fix: Option<R3FixExec<'a>>,
 }
 
 fn w_get(ws: &[u8], off: usize) -> i32 {
@@ -726,6 +769,95 @@ struct OpLedger<'a> {
     op_count: &'a mut usize,
 }
 
+/// Run one [`ax_block_r3_fix`] invocation from the dispatch's
+/// strategies 1/2 and land the mirror's outputs in the vendor byte
+/// regions: the code row → ws+0x1030, the recons → wb+0x4f88, the
+/// history → wb+0x4f78, and the final [`BandStats`] → ws+0x14..0x24
+/// (the vendor's R3Q writes them in place; the mirror's struct is the
+/// same accumulator, copied back around the call).
+fn run_r3_fix_exec(
+    ctx: &mut R3FixExec<'_>,
+    c: &[u8],
+    ws: &mut [u8],
+    wb: &mut [u8],
+    band: i32,
+    variant: i32,
+) -> Result<(), ProcessError> {
+    let R3FixExec {
+        quant,
+        delta,
+        state,
+        stats,
+        order,
+        coef,
+        samples,
+        codes,
+        recons,
+        hist,
+    } = ctx;
+    ax_block_r3_fix(
+        R3FixWindows { c, ws, wb },
+        R3FixArgs {
+            band,
+            variant,
+            quant,
+            delta,
+            state,
+            stats,
+            order: *order,
+            coef,
+            samples,
+            codes,
+            recons,
+            hist,
+        },
+    )
+    .map_err(|_| ProcessError::RegionTooSmall)?;
+    // The code/recon/hist copy-backs (the vendor's R3Q writes these
+    // byte regions directly).
+    let n = codes.len().min(recons.len());
+    for (i, w) in codes[..n].iter().enumerate() {
+        let off = crate::trukfix::WS_CODE_OFF + 4 * i;
+        if off + 4 > ws.len() {
+            return Err(ProcessError::RegionTooSmall);
+        }
+        ws[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    let hist_base = crate::trukfix::WB_HIST_BASE;
+    let recon_base = crate::trukfix::WB_RECON_OFF;
+    for (i, w) in recons[..n].iter().enumerate() {
+        let off = recon_base + 4 * i;
+        if off + 4 > wb.len() {
+            return Err(ProcessError::RegionTooSmall);
+        }
+        wb[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    for (i, w) in hist.iter().enumerate() {
+        let off = hist_base + 4 * i;
+        if off + 4 > wb.len() {
+            return Err(ProcessError::RegionTooSmall);
+        }
+        wb[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    // The stats copy-back (out[0x14..0x24] — the vendor's R3Q writes
+    // them in place; the dispatch's cost compare reads ws+0x14/0x24).
+    let stat_words = [
+        stats.energy,
+        stats.energy_or,
+        stats.sample_peak,
+        stats.scale_sum,
+        stats.overflow,
+    ];
+    for (k, w) in stat_words.iter().enumerate() {
+        let off = 0x14 + 4 * k;
+        if off + 4 > ws.len() {
+            return Err(ProcessError::RegionTooSmall);
+        }
+        ws[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Mirror of `AxCompressor_RunQuantStrategy` (0x9a80): the entry
 /// (template memcpy, hardware-stale entry stores, ws resets, strategy
 /// byte) + the dispatch (table base 0xf1f0, indexed by strategy−1).
@@ -733,6 +865,7 @@ struct OpLedger<'a> {
 /// [`QuantOp`] and the RQS-level packet writes are applied (entry
 /// zeros; strategy 3/4/5/8/9's ws[0x2034] = 1<<band; strategies 6/7/8's
 /// jump-packet ws[+4] = 1; the 0x50-byte record copy for 3/8).
+#[allow(clippy::too_many_arguments)]
 fn run_quant_strategy(
     strategy: i32,
     ws: &mut [u8],
@@ -740,12 +873,13 @@ fn run_quant_strategy(
     slot: WsSlot,
     data: RqsData<'_>,
     mem: QuantMem<'_>,
+    r3fix: Option<&mut R3FixExec<'_>>,
     ledger: OpLedger<'_>,
 ) -> Result<(), ProcessError> {
     let RqsData { tmpl, records } = data;
     let QuantMem {
         c: c_mem,
-        wb: wb_mem,
+        wb: mut wb_mem,
     } = mem;
     let OpLedger { ops, op_count } = ledger;
     // 9aac: memcpy(ws+0x2030, C+0x22d0, 0x698) — the template.
@@ -767,8 +901,21 @@ fn run_quant_strategy(
     // Dispatch (table base 0xf1f0; p0 cmp.gtu(strategy−1, 8) sends
     // strategy 0 / ≥10 to the 0x9cc4 escape path).
     let op = match strategy {
-        1 => QuantOp::R3FixV1 { ws: slot, band },
-        2 => QuantOp::R3FixV2 { ws: slot, band },
+        1 | 2 => {
+            // 9c74/9c9c: the axBlock_R3_FIX tail-jump stubs (r5 =
+            // variant 1|2). The mirror runs ax_block_r3_fix when the
+            // caller attached the R3FixExec context + real memories;
+            // otherwise the ledger-only behaviour stands.
+            let variant = strategy;
+            if let (Some(ctx), Some(c), Some(wb)) = (r3fix, c_mem, wb_mem.as_deref_mut()) {
+                run_r3_fix_exec(ctx, c, ws, wb, band, variant)?;
+            }
+            if variant == 1 {
+                QuantOp::R3FixV1 { ws: slot, band }
+            } else {
+                QuantOp::R3FixV2 { ws: slot, band }
+            }
+        }
         3 => {
             // 9cc4: explicit .new store ws[0x2034] = 1<<band, record
             // copy, axBlock_R3_LPC.
@@ -876,10 +1023,12 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
         addrs,
         c_mem,
         wb_mem,
+        r3fix,
     } = qr;
     let addrs = *addrs;
     let c_mem: &Option<&[u8]> = c_mem;
     let wb_mem: &mut Option<&mut [u8]> = wb_mem;
+    let r3fix: &mut Option<R3FixExec<'_>> = r3fix;
     let ws_a: &mut [u8] = ws_a;
     let ws_b: &mut [u8] = ws_b;
     let ws_c: &mut [u8] = ws_c;
@@ -964,6 +1113,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
                 c: c_mem.as_deref(),
                 wb: wb_mem.as_deref_mut(),
             },
+            r3fix.as_mut(),
             OpLedger { ops, op_count },
         )?;
 
@@ -988,6 +1138,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
                         c: c_mem.as_deref(),
                         wb: wb_mem.as_deref_mut(),
                     },
+                    r3fix.as_mut(),
                     OpLedger { ops, op_count },
                 )?;
                 // a278-a28c: the cost compare — stage[2][0x14] >gts
@@ -1364,6 +1515,7 @@ impl QuantBufs {
             },
             c_mem: None,
             wb_mem: None,
+            r3fix: None,
         }
     }
 

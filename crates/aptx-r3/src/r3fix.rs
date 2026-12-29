@@ -85,22 +85,34 @@ pub const WS_PRE_STATS_OFFS: [usize; 4] = [0x18, 0x1C, 0x20, 0x24];
 /// The shift-echo words (ws+0x2784/88/8c ← the state triple).
 pub const WS_SHIFT_ECHO_OFFS: [usize; 3] = [0x2784, 0x2788, 0x278C];
 
-/// One `axBlock_R3_FIX` invocation's inputs.
-#[allow(clippy::too_many_arguments)]
-pub struct R3FixArgs<'a> {
+/// The vendor byte windows (the composer `C` + the ws/wb staging).
+/// Split from [`R3FixArgs`] so the caller's ctx-derived state keeps an
+/// independent lifetime (a single unified lifetime would tie the ws/wb
+/// borrows to the ctx borrow and block the post-call copy-backs).
+pub struct R3FixWindows<'a> {
     /// The composer `C` window (≥ the fields read).
     pub c: &'a [u8],
     /// The ws staging (≥ WS_LEN).
     pub ws: &'a mut [u8],
-    /// The shared work buffer (≥ WB_MIN_LEN).
+    /// The shared work buffer (≥ WB_MIN_LEN + 4·N).
     pub wb: &'a mut [u8],
+}
+
+/// One `axBlock_R3_FIX` invocation's inputs.
+///
+/// Two lifetime parameters: `'a` covers the call-scoped borrows, `'q`
+/// the quantiser's table lifetime. Keeping them apart matters — the
+/// unified `&'a mut R3Quantizer<'a>` shape is invariant, which would
+/// tie the caller's ctx borrow (and with it the ws/wb windows) to the
+/// table lifetime and block the post-call copy-backs.
+pub struct R3FixArgs<'a, 'q> {
     /// The band index (the sample-row geometry).
     pub band: i32,
     /// The strategy variant (1 or 2 — the dispatch's r5).
     pub variant: i32,
     /// The caller-injected quantiser (the nu_dq/nu_q/nu_logTable
     /// tables — the repo rule: never committed).
-    pub quant: &'a mut R3Quantizer<'a>,
+    pub quant: &'a mut R3Quantizer<'q>,
     /// The delta state for the warm-up / update paths.
     pub delta: &'a mut DeltaState,
     /// The quantiser state (the vendor's Setup ctx; seeded from the
@@ -169,11 +181,11 @@ impl From<TrukFixError> for R3FixError {
 /// Mirror of `axBlock_R3_FIX` (0x8694) — see the module docs for the
 /// phase recipe and the certainty layers.
 #[allow(clippy::too_many_lines)]
-pub fn ax_block_r3_fix(args: R3FixArgs<'_>) -> Result<R3FixReport, R3FixError> {
+pub fn ax_block_r3_fix(
+    R3FixWindows { c, ws, wb }: R3FixWindows<'_>,
+    args: R3FixArgs<'_, '_>,
+) -> Result<R3FixReport, R3FixError> {
     let R3FixArgs {
-        c,
-        ws,
-        wb,
         band,
         variant,
         quant,
@@ -341,9 +353,13 @@ pub fn ax_block_r3_fix(args: R3FixArgs<'_>) -> Result<R3FixReport, R3FixError> {
     }
 
     // ---- Phase 4: the stats zeroing + the SECOND run_block_r3q ----
+    // The vendor zeroes the out[0x18..0x24] words and the R3Q call
+    // accumulates into them in place; the mirror's BandStats struct is
+    // the same accumulator, so it resets alongside the byte words.
     for off in WS_PRE_STATS_OFFS {
         wr32(ws, off, 0)?;
     }
+    *stats = BandStats::default();
     run_block_r3q(
         quant,
         state,
@@ -462,23 +478,27 @@ mod tests {
         let mut codes = [0i32; 4];
         let mut recons = [0i32; 4];
         let mut hist = [0i32; 8];
-        let err = ax_block_r3_fix(R3FixArgs {
-            c: &c,
-            ws: &mut ws,
-            wb: &mut wb,
-            band: 0,
-            variant: 1,
-            quant: &mut quant,
-            delta: &mut delta,
-            state: &mut state,
-            stats: &mut stats,
-            order: 1,
-            coef: &coef,
-            samples: &samples,
-            codes: &mut codes,
-            recons: &mut recons,
-            hist: &mut hist,
-        })
+        let err = ax_block_r3_fix(
+            R3FixWindows {
+                c: &c,
+                ws: &mut ws,
+                wb: &mut wb,
+            },
+            R3FixArgs {
+                band: 0,
+                variant: 1,
+                quant: &mut quant,
+                delta: &mut delta,
+                state: &mut state,
+                stats: &mut stats,
+                order: 1,
+                coef: &coef,
+                samples: &samples,
+                codes: &mut codes,
+                recons: &mut recons,
+                hist: &mut hist,
+            },
+        )
         .expect_err("small regions");
         assert_eq!(err, R3FixError::RegionTooSmall);
     }
