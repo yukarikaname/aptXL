@@ -74,6 +74,34 @@ The script runs the same gates as CI: `cargo fmt --check`,
    against their scalar references. `grice_setup` already uses the SIMD
    fold/sum kernels; profiling the quantize/pipeline hot loops is ongoing.
 
+## 2026-12-30 — the product chain emits real packets on Linux
+
+The operating-point product chain landed and deployed on itx (Fedora 45,
+PipeWire 1.6.12 user services):
+
+- `aptx-pwcodec` grew `CodecSession480` (session480.rs): s16 staging →
+  `Op480Front` (two-call, FT 0x11→0x10, strategies 1/2 mirror) →
+  `Op480Packetizer` (Begain → WBA drive → Wr2Pkt → park → field-write
+  drive → Wr2Pkt) → the variable-length packet queue;
+  `placeholder_tables()` the algorithmic stand-in (the repo rule keeps
+  the vendor-exact nu_dq arrays caller-injected);
+- `aptx-pw-plugin` switched its backend to `CodecSession480`
+  (BLOCK_SIZE 5760 = 960 stereo S24 frames; the interval 20 ms);
+- itx verification: the release plugin build (distrobox), the user-spa
+  install, and the WirePlumber reload — the new process (stable) maps
+  `libspa-codec-bluez5-aptx.so` with all five exports
+  (`aptx_r3_*` + `spa_handle_factory_enum`); the native `cargo test`
+  run in the container passes the three session480 chain tests
+  (non-degenerate packet, markers, determinism) alongside the
+  degenerate-route fixtures;
+- the old process's shutdown SEGV coincided with the .so file
+  replacement (the timestamp match) — the new process loads clean.
+
+Remaining on the Linux side: the op-route Begain/Wr2Pkt parameter
+capture (the cross-frame carry — the per-frame park is provisional),
+the real table extraction (the byte-exact alignment), and the audible
+verification (hardware-blocked: no Adaptive headset).
+
 ## Why not wrap the vendor `.so` directly on Linux
 
 `libaptXAdaptiveEnc3.so` is **Hexagon DSP code** (EM_QDSP6) — it does not
