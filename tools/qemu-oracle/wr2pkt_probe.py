@@ -291,6 +291,22 @@ def run(s, proc, max_stops):
         if pc == 0x6F30:
             ad = memread(r2 & 0xFFFFFFFF, 28)
             print(f"   arg3(desc): {words_hex(ad, 7)}")
+        # The quantiser Run entry (0x63d0, called from AxBlockR3Q
+        # 0x804c): the state-seed reconciliation (point 33's gap) —
+        # r0/r1 = the struct pointers (Run reads [r1+0] = the table
+        # base, [r0+4] = a state word), r2 = bits, r3 = the ctx.
+        # Dump the registers + the pointee windows: the vendor's
+        # quantiser state at the R3Q entry is the ground truth the
+        # witness's record-triple seed diverges from.
+        if pc == 0x63D0:
+            r2v = (w[2] if len(w) > 2 else 0) & 0xFFFFFFFF
+            r3v = (w[3] if len(w) > 3 else 0) & 0xFFFFFFFF
+            print(f"            r2={r2v:#x} r3={r3v:#x}")
+            for nm, base in (("r0", r0 & 0xFFFFFFFF), ("r1", r1 & 0xFFFFFFFF),
+                             ("r3", r3v)):
+                if 0x30000 <= base < 0x62000:
+                    win = memread(base, 32)
+                    print(f"   {nm}@{base:#x}: {words_hex(win, 8)}")
         # The quantiser table pointer slots (point 33): the Setup
         # jump-table's pc-relative pointer table (0x66dc/0x66e4 read
         # [0x101b4]/[0x101b8] for bits<=9, [0x101bc]/[0x101c0] for
