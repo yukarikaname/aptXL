@@ -49,6 +49,53 @@ BlueZ endpoint (codec negotiation: aptX / aptX Adaptive / Lossless)
   session emits one packet per completed slot regardless
   (`crates/aptx-pwcodec` module docs).
 
+## The ABI investigation (2026-12-29, pinned to PipeWire 1.6.12)
+
+Completed against the owner's Fedora 45 box (pipewire 1.6.12, bluez
+5.88, BT adapter present) + the upstream sources at tag `1.6.12`:
+
+- **Entry symbol**: a codec plugin exports exactly one public symbol,
+  `spa_handle_factory_enum` (`SPA_HANDLE_FACTORY_ENUM_FUNC_NAME`,
+  `spa/support/plugin.h`); the plugin body is `media-codecs.c`'s
+  `#ifdef CODEC_PLUGIN` skeleton + the `MEDIA_CODEC_EXPORT_DEF(basename, ...)`
+  codec list. Factory name = `MEDIA_CODEC_FACTORY_NAME(basename)`.
+- **Private interface version**: `SPA_VERSION_BLUEZ5_CODEC_MEDIA` is
+  **16** at 1.6.12 (17 on master — the struct grows per release; the
+  build MUST pin the host's version or the loader rejects the plugin).
+- **Loader**: `codec-loader.c` dlopens `bluez5/libspa-codec-bluez5-*`
+  from the spa plugin dir (`/usr/lib64/spa-0.2/bluez5/` on Fedora;
+  user-level `~/.local/lib/spa-0.2/bluez5/` also works — the script
+  install shape).
+- **The upstream aptX reference EXISTS**: `a2dp-codec-aptx.c` (MIT,
+  Wim Taymans) implements aptX / aptX HD / aptX-LL(+duplex) with
+  **libfreeaptx** as the encode/decode backend — Fedora simply does
+  not build it. It pins everything we need: the caps structs
+  (`a2dp_aptx_t`/`a2dp_aptx_hd_t`/`a2dp_aptx_ll_t`, vendor ids
+  0x4f/0x1, 0xd7/0x24, 0xa/0x2), `fill_caps`/`select_config`/
+  `enum_config` (S24 format, freq choice pods), the RTP header for HD
+  (12 bytes, pt=96), frame sizes (classic 4 B, HD 6 B), `codesize`
+  (24 B), the `max_frames`/`need_flush` packet loop, and
+  `get_block_size`. Our plugin = this structure with the libfreeaptx
+  backend replaced by the Rust `CodecSession`.
+- **Host state**: no aptX plugin shipped (the gap we fill); LDAC/
+  AAC/OPUS/SBC present; pipewire+wireplumber run as USER services.
+
+### The honest blocker before the shim produces usable audio
+
+The upstream plugin's encode contract consumes S24 PCM and emits
+wire-format aptX frames. Our `aptx-r3` chain is byte-exact against
+the vendor binary **for the oracle's capture route** — but the
+oracle's quantize front never received real producer-driven audio
+(the round-12 finding: "no sample data reaches the quantizer input
+in ANY mode"; the captured code matrix `[0x10, 0×7]` is the degenerate
+route). So the packetization mapping (our frame output → RTP-framed
+MTU-sized packets for real earbuds) can be WRITTEN now but cannot be
+VALIDATED until a real-audio oracle round drives the vendor `.so`
+through the full producer call pattern and captures real adaptive
+frames. That round is the next RE campaign; the shim scaffolding
+(vendored 1.6.12 headers, `build.rs` cc, the Rust export surface,
+`codec_aptx_r3.c`) follows it directly.
+
 ## Verify (owner's Fedora box)
 
 ```sh

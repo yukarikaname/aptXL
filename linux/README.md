@@ -58,11 +58,15 @@ The script runs the same gates as CI: `cargo fmt --check`,
 2. **PipeWire integration (Rust)** — the codec session LANDED:
    `crates/aptx-pwcodec` (`CodecSession::push`: s16 stereo in →
    16-byte A2DP packets out, slot staging + countdown ledger;
-   steady-window attach documented). The remaining item is the spa
-   plugin shim (PipeWire's C ABI loading contract — not encoder FFI);
-   the boundary plan + the two packaging shapes are in
-   `linux/pipewire/README.md`, to be built and verified on the
-   owner's Fedora box against the PipeWire headers.
+   steady-window attach documented). The spa shim ABI investigation
+   LANDED (2026-12-29, pinned to PipeWire 1.6.12 — entry symbol,
+   interface version 16, caps structs, the upstream libfreeaptx-based
+   `a2dp-codec-aptx.c` as the structural reference): see
+   `linux/pipewire/README.md`. The remaining items: (a) the
+   real-audio oracle round (the vendor `.so` driven through the full
+   producer call pattern — the packetization mapping to RTP-framed
+   packets can only be validated against real adaptive frames), then
+   (b) the shim itself + the script install shape.
 3. **Real-time check** — `aptx-bench scale` runs the process path at
    n=8..64; `aptx-bench simd` compares the portable-SIMD kernels
    (`crates/aptx-simd`, `std::simd`, pinned nightly in
