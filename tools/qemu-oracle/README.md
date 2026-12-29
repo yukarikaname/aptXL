@@ -4998,6 +4998,38 @@ framing are all witness-exact.
     `axBlock_R3_FIX(r0=r19=C, r1=r19, r2=r16=ws, r3=r18, r4=r17=band,
     r5=variant)`.
 
+28. **The R3_FIX wiring recipe — TRUK_Fix is the 1:1 skeleton
+    (round 20)**. The full phase decode of `axBlock_R3_FIX`
+    (0x8694) plus the mirror-signature survey land the wiring as an
+    ADAPTATION of the already-wired `ax_block_truk_fix`
+    (trukfix.rs, 1643 lines), whose structure matches phase for
+    phase:
+
+    | axBlock_R3_FIX phase | TRUK_Fix counterpart | mirror primitive |
+    |---|---|---|
+    | record[variant] fields (C+0x1b60/64/68 + variant·0xd4) → ws+0x26c8/cc/d0; 20-word row copy → wb+0x4f38 | "92d0-9308: copy 20 descriptor words to wb+0x4f38" | the same copy loop |
+    | best = findBestPredictor, clamp ≥1 → ws[0x10] | "931c-933c: select predictor" (WS_MODE_OFF) | `find_best_predictor` |
+    | Quantizer_Setup (stack ctx); predictor table lookup (pred−1 ≤ 3) | (TRUK_Fix's quantizer ctx) | `R3Quantizer::new` |
+    | C+0x21b8 bit(variant) CLEAR → 60B memcpy → ws+0x26c8; ws[0x2038] \|= 1<<variant; clamp/shift table → ws[0x26cc]; 4×divsi3 → ws+0x26d4..e0; mpyi accumulator cascade | "9348-945c: gain-scaling gate" (mask&bit → ws[0x2038] \|= bit → max_abs/gain_shift) | the same scaling shape |
+    | C+0x21b8 bit SET → DeltaWarmup (C+0x21c8) / DeltaUpdate (C+0x21c4) | (TRUK_Fix's delta path) | `delta_warmup` / `delta_update` |
+    | cost/valid zeroing (ws+0x14..0x24) → second AxBlockR3Q | (the second R3Q call) | `run_block_r3q` |
+    | tail: code row (ws+0x1030) chunked ≤64-word OR/XOR reduce → bit-length → small code vs ws[0x2684] max → flags | — (R3_FIX-specific) | new: the reduction loop |
+
+    The R3_FIX deltas over TRUK_Fix: the variant-indexed record read
+    (TRUK_Fix indexes by band), the delta-branch precedence
+    (21b8 bit first), the divsi3×4 scaling chain into ws+0x26d4..e0
+    with the mpyi accumulator cascade, and the code-row tail
+    reduction. Mirror signatures confirmed:
+    `run_block_r3q(quant, state, stats, hist, coef, samples, codes,
+    recons, order, scratch)`, `find_best_predictor(c, sample_row,
+    stride_bytes, n, wb)`, `R3Quantizer::new(tables, bits)` /
+    `delta_warmup(&self, delta, sample)` / `delta_update(&mut self,
+    ctx8)`.
+
+    The wiring module (`r3fix.rs`, ~500 lines adapted from
+    trukfix.rs) is the next build; the witness then needs the ws
+    staging capture from the flow desc8/descC source.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
