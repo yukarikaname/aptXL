@@ -30,6 +30,12 @@ public class EncoderBridge {
 
     public static native int sessionPush(long handle, short[] pcm, byte[] out);
 
+    public static native long session480New();
+
+    public static native void session480Free(long handle);
+
+    public static native int session480Push(long handle, short[] pcm, byte[] out);
+
     public static void main(String[] args) {
         System.out.println("probe: " + probe());
         System.out.println("abi: " + abiVersion() + " caps: 0x"
@@ -75,11 +81,46 @@ public class EncoderBridge {
         System.out.println("staging: " + n1 + "/" + n2 + " packet: " + sb2);
         sessionFree(h2);
 
+        // The operating-point (COMP=480) phase: the planted ramp at
+        // the 20 ms frame geometry (1920 s16 = 960 stereo frames)
+        // through the real-frame chain — a NON-DEGENERATE packet
+        // (> 16 B, WrPadding-marker terminated). The byte-exact
+        // vendor alignment lands with the nu_dq table extraction.
+        long h3 = session480New();
+        System.out.println("session480: " + (h3 != 0));
+        int op480ok = 0;
+        if (h3 != 0) {
+            // The partial staging first (1000 of 1920 → no bytes).
+            short[] pcm480 = new short[1920];
+            for (int i = 0; i < 1920; i++) {
+                pcm480[i] = (short) ((i * 0x61) & 0xFFFF);
+            }
+            byte[] out480 = new byte[2048];
+            short[] head480 = new short[1000];
+            System.arraycopy(pcm480, 0, head480, 0, 1000);
+            short[] tail480 = new short[920];
+            System.arraycopy(pcm480, 1000, tail480, 0, 920);
+            int m1 = session480Push(h3, head480, out480);
+            int m2 = session480Push(h3, tail480, out480);
+            System.out.println("op480 staging: " + m1 + "/" + m2);
+            StringBuilder sb3 = new StringBuilder();
+            int show = Math.min(m2, 32);
+            for (int i = 0; i < show; i++) {
+                sb3.append(String.format("%02x", out480[i]));
+            }
+            System.out.println("op480 packet: " + sb3);
+            op480ok = (m1 == 0) && m2 > 16
+                    && (out480[1] & 0xff) == 0x81
+                    && (out480[m2 - 1] & 0xff) == 0x80;
+            session480Free(h3);
+        }
+
         sessionFree(handle);
         boolean ok = n == 1
                 && sb.toString().equals("00810004208049249200041009249280")
                 && n1 == 0 && n2 == 1 && sb2.toString()
-                        .equals("00810004208049249200041009249280");
+                        .equals("00810004208049249200041009249280")
+                && op480ok == 1;
         System.out.println(ok ? "SELFTEST_PASS" : "SELFTEST_FAIL");
     }
 }

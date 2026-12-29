@@ -24,7 +24,8 @@ internal object EncoderBridge {
     @JvmStatic
     external fun abiVersion(): Int
 
-    /** Capability bitmask (bit 0 = probe, bit 1 = encode session). */
+    /** Capability bitmask (bit 0 = probe, bit 1 = encode session,
+     *  bit 2 = operating-point COMP=480 session). */
     @JvmStatic
     external fun capabilities(): Int
 
@@ -54,6 +55,30 @@ internal object EncoderBridge {
      */
     @JvmStatic
     external fun sessionPush(handle: Long, pcm: ShortArray, out: ByteArray): Int
+
+    /**
+     * Create an operating-point (COMP=480) session; returns a native
+     * handle (0 = failure). The real multi-band chain: two-call front
+     * (FT 0x11→0x10) → WBA/field-write drives → Wr2Pkt.
+     */
+    @JvmStatic
+    external fun session480New(): Long
+
+    /** Free an operating-point session handle (0 is a no-op). */
+    @JvmStatic
+    external fun session480Free(handle: Long)
+
+    /**
+     * Push PCM into the operating-point session: [pcm] =
+     * stereo-interleaved s16 (1920 samples = 960 stereo frames =
+     * 20 ms completes one frame), [out] receives the packet bytes
+     * (drain semantics — back-to-back, variable length).
+     *
+     * Returns the number of bytes written to [out] (0 while the frame
+     * is still filling) or a negative error code.
+     */
+    @JvmStatic
+    external fun session480Push(handle: Long, pcm: ShortArray, out: ByteArray): Int
 
     /**
      * Load the encoder library once. Returns its [probe] line, or `null` when
