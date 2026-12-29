@@ -33,14 +33,22 @@ The script runs the same gates as CI: `cargo fmt --check`,
 
 ## Next steps (productization)
 
-1. **Rust encode API** — once the end-to-end PCM→packet path in
-   `crates/aptx-r3` lands (framing / double-buffer roll), expose a Rust
-   encode session API directly from the core (frame in → A2DP payload out).
-   Linux consumes that Rust API directly — no C ABI / FFI on this side.
-   Android's Kotlin bridge calls the same Rust core through
-   `crates/aptx-android-jni` (Rust `jni` crate exports); the C-ABI crate
-   `crates/aptx-enc-ffi` is reserved only for a native C++ hook layer that
-   must call the encoder in-process.
+1. **Rust encode API** — the framing / double-buffer roll condition
+   LANDED (round 18): the full frame chain is vendor-exact and
+   seedless (`framing::framer_begain` short + overlap routes, the
+   Wr2Pkt roll, the park, the carry chain), and the productized
+   executor is `aptx_r3::encoder::SteadyFrameEncoder::run_frame`
+   (frame in → A2DP payload out; the f2→f3 capture stream runs
+   cross-frame with no seeded carry). Remaining for a full
+   PCM→packet session: the quantize front (PCM → io ring → pump →
+   CWBuf → C08Run → the code matrix/pred fields) is mirrored
+   piecewise (`compr_run`, `process`) but stays caller-driven
+   (`FrameInputs`) until its end-to-end wiring is witness-verified.
+   Linux consumes that Rust API directly — no C ABI / FFI on this
+   side. Android's Kotlin bridge calls the same Rust core through
+   `crates/aptx-android-jni` (Rust `jni` crate exports); the C-ABI
+   crate `crates/aptx-enc-ffi` is reserved only for a native C++
+   hook layer that must call the encoder in-process.
 2. **PipeWire integration (Rust)** — a Rust codec source/plugin using the
    `aptx-r3` Rust API directly (stock BlueZ for codec negotiation).
 3. **Real-time check** — `aptx-bench scale` runs the process path at
