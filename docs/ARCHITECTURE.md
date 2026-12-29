@@ -1380,7 +1380,16 @@ chains the whole steady-state frame — Begain (the overlap route,
 computed from the f2 entry capture: no seeded carry anywhere) →
 drive#1 → Wr2Pkt#1 → park → drive#2 → Wr2Pkt#2 → finalize — through
 the mirrored primitives and lands the vendor FINAL
-`04008100 24498020 10040092 80922409` byte-exact. The Begain exit's
+`04008100 24498020 10040092 80922409` byte-exact. The productized
+executor is `encoder::SteadyFrameEncoder::run_frame` — the same chain
+as a reusable API: it owns the buffers/handles/descriptors + the
+`LosslessSession` ledger and chains frames (the f2→f3 test runs the
+capture stream with NO seeded carry — frame N+1's Begain sees frame
+N's drive#2 residue + the Wr2Pkt#2 park automatically). The quantize
+front (PCM → io ring → pump → CWBuf → C08Run → the code matrix/pred
+fields) stays caller-driven (`FrameInputs`) until its end-to-end
+wiring is witness-verified; the f0 transient (Loop B only, the 9-byte
+packet) remains a replay fixture. The Begain exit's
 composer park is part of the chain: the `0x723c`–`0x7250` bookkeeping
 zeroes the sdesc offsets and stores `*composer[0x229c]` (the data
 base) at `[0x2290]/[0x2294]` = the handle's read/write, overwriting

@@ -155,6 +155,7 @@ mod blockr3q;
 mod chunksize;
 mod composer;
 mod compr_run;
+mod encoder;
 mod entropy;
 mod expgolomb;
 mod framing;
@@ -181,6 +182,9 @@ pub use composer::{DriveError, GriceC10DriveInputs, GriceC10DriveReport, grice_c
 pub use compr_run::{
     PumpCopyError, PumpCounters, is_grice_path, process_triggers, pump_copy, pump_counters,
     pump_word_count,
+};
+pub use encoder::{
+    CHUNK_TABLE_LEN, DATA_CAP, ENC_CAP, FrameError, FrameInputs, FrameRun, SteadyFrameEncoder,
 };
 pub use entropy::{EntropyError, EntropySearchReport, entropy_search};
 pub use expgolomb::{est_ue_bits, se_k_len, ue_len, write_se_k, write_ue, write_ue_k};

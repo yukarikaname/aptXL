@@ -15,7 +15,7 @@ numeric tables are caller-injected.
 
 | Component | State |
 |---|---|
-| `crates/aptx-r3` — encoder core | **payload bit-exact vs vendor** (full readback parity, 122/122 tests); packet framing / double-buffer roll in progress |
+| `crates/aptx-r3` — encoder core | **payload bit-exact vs vendor** (full readback parity); frame chain COMPLETE — Begain (short + overlap routes), Wr2Pkt roll, park, carry chain all vendor-exact; `SteadyFrameEncoder::run_frame` executes cross-frame capture streams seedless (145/145 tests); the PCM quantize front stays caller-driven pending end-to-end witness |
 | `crates/aptx-android-jni` — Rust JNI backend | `libaptxforge_enc.so` (Kotlin ↔ Rust via `jni` crate, no C++ shim); probe/capabilities surface |
 | `crates/aptx-enc-ffi` — C-ABI boundary | native C++ hook-layer boundary (`aptxforge_*`); probe/capabilities surface, encode wiring next |
 | `crates/aptx-simd` — portable-SIMD kernels | `fold_i32` / `block_sums_u64` / `sum_folded_u64` wired into `grice_setup`; bit-exact vs scalar, `no_std`, no `unsafe` |
@@ -52,7 +52,7 @@ The toolchain is pinned to a dated nightly in `rust-toolchain.toml` (the
 same channel).
 
 ```sh
-cargo test --release --workspace        # 122 tests, host
+cargo test --release --workspace        # 145 tests, host
 ./linux/verify-native.sh                # fmt + clippy(-D warnings) + tests (Linux/containers)
 ./android/scripts/build-encoder.sh      # aarch64 Android .so (NDK)
 ANDROID_ABI=x86_64 ./android/scripts/build-encoder.sh
