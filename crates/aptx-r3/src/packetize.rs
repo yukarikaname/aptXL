@@ -435,10 +435,10 @@ mod tests {
             begain_desc,
             sdesc_base: DATA_BASE,
             gate: 1,
-            // The capture's f0 shape (point 32): c29fc = 0 on the
-            // first frame, 1 from f1 on (the Process flag the
-            // Wr2Pkt reads; with gate=1 both are bookkeeping).
-            c29fc: 0,
+            // The capture's rule (point 32): c29fc = 1 ALWAYS at
+            // the Wr2Pkt points (Process sets flag29fc before them;
+            // the Begain-time f0=0 is the pre-Process initial state).
+            c29fc: 1,
             // The operating-point frame: call 1 = FT 0x11 (the WBA
             // branch, point 30) → call 2 = FT 0x10 (the field write).
             fts: [0x11, 0x10],
@@ -601,9 +601,9 @@ mod dbg_tests {
                 begain_desc,
                 sdesc_base: 0x473C0,
                 gate: 1,
-                // The capture's rule (point 32): c29fc = 0 on f0,
-                // 1 from f1 on.
-                c29fc: if f == 0 { 0 } else { 1 },
+                // The capture's rule (point 32): c29fc = 1 always
+                // at the Wr2Pkt points.
+                c29fc: 1,
                 fts: [0x11, 0x10],
                 type_byte: 0,
                 h29c8: 0x1E0,

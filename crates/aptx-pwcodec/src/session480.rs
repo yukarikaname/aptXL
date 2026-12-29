@@ -183,10 +183,12 @@ impl CodecSession480 {
             sdesc_base: DATA_BASE,
             // The capture's values (point 32): gate=1 (the
             // bookkeeping path — the move is unconditional, the
-            // payload lands in the enc slot either way) and the
-            // c29fc rule (0 on f0, 1 from f1 on — the Process flag).
+            // payload lands in the enc slot either way) and c29fc=1
+            // ALWAYS at the Wr2Pkt points (Process sets flag29fc
+            // before them; the Begain-time f0=0 is the pre-Process
+            // initial state, not a Wr2Pkt input).
             gate: 1,
-            c29fc: if self.packets == 0 { 0 } else { 1 },
+            c29fc: 1,
             fts: [0x11, 0x10],
             type_byte: 0,
             h29c8: 0x1E0,

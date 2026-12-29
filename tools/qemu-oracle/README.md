@@ -5160,6 +5160,22 @@ framing are all witness-exact.
     ({0x54, 1}) is the vendor payload's tail — the mirror's own
     residue follows from its own drives until the real tables land.
 
+    **The Wr2Pkt entry capture (0x6cec, same run stack)** completes
+    the pair — seven real hits across TWO call sites: 0x45b0
+    (r31=0x45bc, the Begain-pair block) and 0x4798 (r31=0x479c, the
+    per-half block). f0 fires BOTH (0x45b0 at ft=0x11, then 0x4798
+    at ft=0x10 — the flip lands before the second half's Wr2Pkt),
+    matching the packetizer's two-drive/two-Wr2Pkt structure. The
+    payload is real: the data region carries the Rice-pattern words
+    (0x55aa5455/0x92244992 family), the composer write_off runs
+    0x86→0x181 (134→385 B pending) and the framer write_off grows
+    2→0x88/0x89 per frame. **c29fc = 1 ALWAYS at the Wr2Pkt points**
+    (Process sets flag29fc before them; the Begain-time f0=0 is the
+    pre-Process initial state, not a Wr2Pkt input) — the session's
+    per-frame rule reverts to the constant. The {acc=0x54, bitpos=1}
+    residue re-appears at the f0 second-half Wr2Pkt — the same
+    steady tail the Begain entries carry.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
