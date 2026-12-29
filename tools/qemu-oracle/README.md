@@ -4752,6 +4752,28 @@ framing are all witness-exact.
     (`00810004208049249200041009249280`), partial-push staging
     (0 then 1) — the real JNI surface on the real device.
 
+20. **The CMFB route's mirror scope — small (round 20)**. The
+    0xc800 branch's call graph inside ComprRun is exactly three
+    calls: **`CmfbPRPDAnalysisFilter8Bands`** (the 8-band analysis
+    filter — the only genuinely new stage), **`AxCompressorProcess`**
+    (the ALREADY-mirrored quantize back half) and divsi3. And the
+    analysis filter lives in enc3 itself (exported, 0x5f60 — the
+    @plt rendering is just the cross-section call), with its
+    prototype tables in enc3's rodata
+    (`CMFB_PRPD_Proto_Sym_128Tap_50PcOL` @0xd910 / `256Tap` @0xd510);
+    the SDK-level `libaptXAdaptiveEnc.so` carries the cosine
+    modulation matrices (`CMFB_PRPD_CosineModulationMatrix_Sym_
+    96/144/256Tap`) + `CMFBProto_24bit`/`CMFBCoefs_24bit`. PRPD
+    cosine-modulated filterbanks are textbook math (prototype
+    lowpass × cosine modulation × 2× oversampled decimation), so
+    the mirror plan: extract the tables → derive the modulation
+    math (or extract the matrices) → verify against the oracle's
+    CMFB-mode subband outputs → wire the multi-band Process (the
+    mirror's band loop + gates already exist for the lossless
+    route). This is what turns the point-19 route split into a
+    shippable Adaptive product: the CMFB route is what real
+    Adaptive headsets negotiate.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
