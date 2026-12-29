@@ -4649,6 +4649,41 @@ framing are all witness-exact.
     rejects 16-bit) and the operating point (COMP-scale cap sweep
     with the drain path). E2-2 = necessary, not sufficient.
 
+17. **E2-3: the S24 re-plant breaks the degenerate wall (round 20)**.
+    The `C4_S24` knob plants 32-bit sample containers (the cumulative
+    ramp `word[j] = j·0x6100` = `(j·0x61)<<8` — `lsl` immediates do
+    not exist on this target and `mpyi`'s are too small; `add #imm`
+    carries the 32-bit constant), 480 words per 0x780 slot = the real
+    per-channel 10 ms count. Results vs the 16-bit baseline:
+
+    - **The pump witness HOLDS and the stride meaning resolves**: the
+      cwbuf pump words land at `j·0x61<<8<<6` for the EVEN j
+      (0x308000/0x610000/0x918000/0xc20000… = samples 2,4,6,8 <<6) —
+      the 8-byte src stride over 32-bit containers reads the
+      stereo-interleaved **L channel** (the per-channel instance
+      split, session 5c). The pump is format-agnostic (`word << 6`);
+      the container format is what the plant decides.
+    - **The type wall breaks**: the band type bytes go from 1 (the
+      round-12 "WPI skips, coding loop stays off" degenerate) to
+      **7 and 2** (`type words: 0x7 0x0 0x2 …`, stratB[0]=7,
+      stratB[8]=2, rqs outB+0x207c=7) — both ∈ WPI's {2,7} mask, the
+      REAL-quantization classification. The payload path fires.
+    - **The output packet changes**: FINAL `04408100 80aa6a49
+      80aa9604 …` vs the baseline `04008100 24498020 10040092
+      80922409` — real coded payload bytes (the 0x80aa Rice/Golomb
+      pattern), still 16 B (the cap=8/N=8 operating point bounds it;
+      the COMP-scale sweep is the next lever).
+    - Supporting shifts: BPA budget 0x50 (80), the workbuf staging
+      pointers rotate (0x3b820/0x3a7a0/0x38010), the +0x24/+0x28
+      fields come alive (0xc/0xc), st38/3c = 0x50/0x6.
+
+    The mirror consequence: the product chain's PCM→ring mapping must
+    use S24-in-32 containers with the per-channel stride (the
+    QuantFront/pump currently model the 16-bit plant); the Rust-side
+    re-plant lands with the packetization round. E2-4 (the COMP-scale
+    cap sweep with the drain path) is the remaining lever to real
+    packet sizes.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

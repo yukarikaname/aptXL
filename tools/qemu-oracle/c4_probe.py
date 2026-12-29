@@ -657,7 +657,22 @@ def build_body():
     r1 = #{op.ENC_IO:#x}
     r8 = #{0x3D8C:#x}
     callr r8
-""" + sqw_store(i) + ioadv + f"""    r11 = #0x0
+""" + sqw_store(i) + ioadv + (f"""    // C4_S24: 32-bit sample containers (S24 <<8) — the module
+    // rejects 16-bit input ("aptX codec expects 24 or 32 bits per
+    // sample"); 480 words per 0x780 slot = the real per-channel
+    // 10 ms count. The pump's 8-byte src stride then reads the
+    // stereo-interleaved L channel (the per-channel instance split,
+    // session 5c).
+    r11 = #0x0
+    r6 = #0x0
+pcm_q{i}:
+    memw(r10+#0x0) = r6
+    r6 = add(r6, #0x6100)
+    r11 = add(r11, #0x1)
+    r10 = add(r10, #0x4)
+    p0 = cmp.gt(r11, #{op.ENC_FRAME_BYTES // 4 - 1:#x})
+    if (!p0) jump pcm_q{i}
+""" if os.environ.get("C4_S24") else f"""    r11 = #0x0
 pcm_q{i}:
     r6 = mpyi(r11, #0x61)
     memh(r10+#0x0) = r6
@@ -665,7 +680,7 @@ pcm_q{i}:
     r10 = add(r10, #0x2)
     p0 = cmp.gt(r11, #{op.ENC_FRAME_BYTES // 2 - 1:#x})
     if (!p0) jump pcm_q{i}
-    // re-arm framer[2] (one-shot flag consumed by the previous encode)
+""") + f"""    // re-arm framer[2] (one-shot flag consumed by the previous encode)
     r5 = #{op.WS_STATE + 0x3312:#x}
     r6 = #0x1
     memb(r5+#0x0) = r6
