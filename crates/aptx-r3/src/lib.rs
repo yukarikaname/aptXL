@@ -167,6 +167,7 @@ mod pipeline;
 mod predictorinfo;
 mod process;
 mod quant;
+mod r3fix;
 mod replay;
 mod rice;
 mod session;
@@ -205,6 +206,7 @@ pub use process::{
     compressor_process, on_chunk_complete,
 };
 pub use quant::{DeltaState, QuantError, QuantState, QuantTables, R3Quantizer};
+pub use r3fix::{R3FixArgs, R3FixError, R3FixReport, ax_block_r3_fix};
 pub use replay::{ChainOut, ComposerOut, FramerModel, run_framing_chain};
 pub use rice::{
     RiceError, RiceWords, encode_words, read_signed_rice, signed_rice_len, signed_rice_split,
