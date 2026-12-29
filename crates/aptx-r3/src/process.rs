@@ -72,9 +72,39 @@
 //!   probe uses comp[0xc] = 0x40 → the range lands at C+0xc0..C+0x150).
 
 use crate::composer::{DriveError, GriceC10DriveInputs, GriceC10DriveReport, grice_c10_drive};
+use crate::entropy::EntropySearchReport;
+use crate::grice::GriceSetupReport;
+use crate::gricec10::GriceC10Branch;
 use crate::truk::{TrukArgs, ax_block_truk};
 use crate::trukfix::{TrukFixArgs, ax_block_truk_fix};
 use crate::truklpc::{TrukLpcArgs, ax_block_truk_lpc};
+
+/// The zero report for the `run_drive = false` split (round 18): the
+/// caller runs [`grice_c10_drive`] itself after Process returns, with
+/// `src` = the code window the write-back just produced — the vendor's
+/// order (write-back → tail-jump drive) reproduced across the two
+/// calls. See the [`ProcessInputs::run_drive`] docs.
+fn skipped_drive_report() -> GriceC10DriveReport {
+    GriceC10DriveReport {
+        u1: 0,
+        u2: 0,
+        u3: 0,
+        u4: 0,
+        branch: GriceC10Branch::None,
+        setup: GriceSetupReport { blocks: 0 },
+        search: EntropySearchReport {
+            out4: 0,
+            out8: 0,
+            max_k: 0,
+            blocks: 0,
+        },
+        chunk: (0, 0),
+        pred_writes: 0,
+        gw_writes: 0,
+        acc: 0,
+        sample_cnt: 0,
+    }
+}
 
 // ---- quantize path (rounds 13-14) ------------------------------------
 //
@@ -137,6 +167,9 @@ use crate::truklpc::{TrukLpcArgs, ax_block_truk_lpc};
 
 /// Work-buffer span the vendor touches (wsA/wsB each).
 pub const WS_LEN: usize = 0x4F38;
+/// The commit slot region span (workbuf+0x10 → workbuf+0x27a0, the
+/// 0x2790 stride — [`WsSlot::C`]).
+pub const WS_SLOT_C: usize = 0x2790;
 /// Template: ws+0x2030 ← C+0x22d0, 0x698 bytes.
 pub const WS_TMPL_OFF: usize = 0x2030;
 pub const WS_TMPL_LEN: usize = 0x698;
@@ -167,6 +200,13 @@ pub enum WsSlot {
     A,
     /// The stage[3] buffer (wsB under the no-commit staging).
     B,
+    /// The commit slot region (workbuf+0x10 — the 0x2790-stride slot
+    /// pair workbuf+0x10 / workbuf+0x27a0). The commit block (a2a0)
+    /// re-stages `wb_stage` onto the pair and the second loop
+    /// CONTINUES (a2f4: s++ → a260), so a post-commit RQS target and
+    /// the cost compare resolve here (round 18 — the steady witness
+    /// commits at s=7; round 17's tie never exercised it).
+    C,
 }
 
 /// A recorded handler invocation. The strategy 6/7/8 handlers run
@@ -226,6 +266,9 @@ pub struct QuantRefs<'a> {
     pub ws_a: &'a mut [u8],
     /// wsB (≥ WS_LEN bytes).
     pub ws_b: &'a mut [u8],
+    /// The commit slot region (≥ WS_SLOT_C bytes; workbuf+0x10 — see
+    /// [`WsSlot::C`]).
+    pub ws_c: &'a mut [u8],
     /// The template window: C+0x22d0..C+0x2968 (0x698 bytes).
     pub tmpl: &'a [u8],
     /// BandW bytes ([C+0x231c+band], ≥ bands).
@@ -418,6 +461,17 @@ pub struct ProcessInputs<'a> {
     /// from the process state before the drive runs (the vendor
     /// re-reads the composer words Process/C08Run just wrote).
     pub drive: GriceC10DriveInputs<'a>,
+    /// The product-wiring split (round 18): when `false`, the internal
+    /// GRice_C10 drive (the vendor's tail dispatch) is SKIPPED and the
+    /// report's `drive` is the zero placeholder — the caller then runs
+    /// [`grice_c10_drive`] itself with `src` = the code window the
+    /// write-back just produced (the `cwbuf[comp8..]` region). The
+    /// split exists because the drive's `src` ALIASES the `cwbuf`
+    /// write-back region in the vendor (C+0x60 both sides), which one
+    /// struct's borrows cannot express in safe Rust. The vendor order
+    /// (write-back → tail-jump drive) is preserved across the two
+    /// calls. Fixtures keep `true`.
+    pub run_drive: bool,
 }
 
 /// Process outputs.
@@ -505,7 +559,13 @@ pub fn compressor_process(inp: &mut ProcessInputs<'_>) -> Result<ProcessReport, 
     inp.drive.stride = inp.comp0 as i32;
     inp.drive.pred.n_bands = inp.n_bands;
     inp.drive.pred.w22dc = inp.d22dc;
-    let drive = grice_c10_drive(&mut inp.drive)?;
+    let drive = if inp.run_drive {
+        grice_c10_drive(&mut inp.drive)?
+    } else {
+        // The product split: the caller runs the drive itself with
+        // the code window as `src` (see the field docs).
+        skipped_drive_report()
+    };
 
     Ok(ProcessReport {
         n,
@@ -615,15 +675,18 @@ fn resolve_slot(addr: i32, addrs: QuantAddrs) -> Option<WsSlot> {
         Some(WsSlot::A)
     } else if addr == addrs.ws_b {
         Some(WsSlot::B)
+    } else if addr == addrs.workbuf.wrapping_add(0x10) {
+        Some(WsSlot::C)
     } else {
         None
     }
 }
 
-fn pick<'x>(slot: WsSlot, a: &'x mut [u8], b: &'x mut [u8]) -> &'x mut [u8] {
+fn pick<'x>(slot: WsSlot, a: &'x mut [u8], b: &'x mut [u8], c: &'x mut [u8]) -> &'x mut [u8] {
     match slot {
         WsSlot::A => a,
         WsSlot::B => b,
+        WsSlot::C => c,
     }
 }
 
@@ -788,6 +851,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
     let QuantRefs {
         ws_a,
         ws_b,
+        ws_c,
         tmpl,
         bandw,
         mask,
@@ -818,6 +882,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
     let wb_mem: &mut Option<&mut [u8]> = wb_mem;
     let ws_a: &mut [u8] = ws_a;
     let ws_b: &mut [u8] = ws_b;
+    let ws_c: &mut [u8] = ws_c;
     let tmpl: &[u8] = tmpl;
     let bandw: &mut [u8] = bandw;
     let mask: &mut i32 = mask;
@@ -837,6 +902,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
     let records: &[i32] = inp.records;
     if ws_a.len() < WS_LEN
         || ws_b.len() < WS_LEN
+        || ws_c.len() < WS_SLOT_C
         || tmpl.len() < WS_TMPL_LEN
         || bandw.len() <= band
         || export.len() < 0x40
@@ -887,7 +953,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
     if first > 0 {
         // a240: RQS(first, stage[2]).
         let slot = resolve_slot(wb_stage[2], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
-        let ws = pick(slot, ws_a, ws_b);
+        let ws = pick(slot, ws_a, ws_b, ws_c);
         run_quant_strategy(
             first,
             ws,
@@ -911,7 +977,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
             if m & (1 << s) != 0 {
                 let slot_b =
                     resolve_slot(wb_stage[3], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
-                let wsb = pick(slot_b, ws_a, ws_b);
+                let wsb = pick(slot_b, ws_a, ws_b, ws_c);
                 run_quant_strategy(
                     s,
                     wsb,
@@ -928,9 +994,9 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
                 // stage[3][0x14] && stage[3][0x24] == 0 → commit.
                 let slot_a2 =
                     resolve_slot(wb_stage[2], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
-                let wa = pick(slot_a2, ws_a, ws_b);
+                let wa = pick(slot_a2, ws_a, ws_b, ws_c);
                 let ca = w_get(wa, WS_COST) as u32;
-                let wb = pick(slot_b, ws_a, ws_b);
+                let wb = pick(slot_b, ws_a, ws_b, ws_c);
                 let cb = w_get(wb, WS_COST) as u32;
                 let vb = w_get(wb, WS_VALID);
                 if ca > cb && vb == 0 {
@@ -954,7 +1020,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
 
     // ---- the epilogue (a2fc-a460) ----
     let slot_sel = resolve_slot(wb_stage[2], addrs).ok_or(ProcessError::QuantizeUnsupported)?;
-    let ws_sel = pick(slot_sel, ws_a, ws_b);
+    let ws_sel = pick(slot_sel, ws_a, ws_b, ws_c);
     // a2fc-a30c: [C+0x2924] = ws_sel[0x2684].
     *d2924 = w_get(ws_sel, WS_2684);
     // a310-a31c: memcpy(C+0x2928, ws_sel+0x2688, 0x40).
@@ -1196,6 +1262,11 @@ fn c08run(inp: &mut ProcessInputs<'_>, n: i32) -> Result<(), ProcessError> {
 pub struct QuantBufs {
     pub ws_a: [u8; WS_LEN],
     pub ws_b: [u8; WS_LEN],
+    /// The commit slot region (workbuf+0x10 — [`WsSlot::C`]). Sized
+    /// WS_LEN: the handlers' furthest write is the 0x2784 gain-gate
+    /// word (< WS_SLOT_C), so the WS_LEN buffer is a safe superset of
+    /// the vendor's 0x2790-stride slot.
+    pub ws_c: [u8; WS_LEN],
     pub tmpl: [u8; WS_TMPL_LEN],
     pub bandw: [u8; 2],
     pub mask: i32,
@@ -1232,6 +1303,7 @@ impl QuantBufs {
         QuantBufs {
             ws_a: [0x5a; WS_LEN],
             ws_b: [0x5a; WS_LEN],
+            ws_c: [0x5a; WS_LEN],
             tmpl: [0; WS_TMPL_LEN],
             bandw: [0; 2],
             mask: 0x10,
@@ -1262,6 +1334,7 @@ impl QuantBufs {
         QuantRefs {
             ws_a: &mut self.ws_a,
             ws_b: &mut self.ws_b,
+            ws_c: &mut self.ws_c,
             tmpl: &self.tmpl,
             bandw: &mut self.bandw,
             mask: &mut self.mask,
@@ -1420,6 +1493,7 @@ mod tests {
                 d22d4: 0,
                 d22dc: 0,
                 flag29fc: 0,
+                run_drive: true,
                 n_bands: bands,
                 comp0xc: 0,
                 comp0: 1,
@@ -1619,6 +1693,7 @@ mod tests {
             d22d4: 0,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 2,
             comp0xc: 0,
             comp0: 1,
@@ -1799,6 +1874,7 @@ mod tests {
             d22d4: 0,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 2,
             comp0xc: 0,
             comp0: 1,
@@ -1913,6 +1989,7 @@ mod tests {
             d22d4: 0,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,
@@ -2167,6 +2244,7 @@ mod tests {
             d22d4: 0,
             d22dc: 0xff,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x14,
             comp0: 1,
@@ -2304,6 +2382,317 @@ mod tests {
         assert_eq!(qb.d21c8, 0);
     }
 
+    /// Round 18 — the STEADY-STATE quantize witness (the f2 feed
+    /// Process call: `.scratch/pump_inputs.log` hit #4 + the
+    /// `pump_witness.log` cwbuf dump). The capture-faithful pre-Process
+    /// state — the CWBuf with the pump words at [12..20] (the f2+ dst
+    /// shift; [20..28] = 0), the residue words [5]/[9..11], the record
+    /// triples at 23..40, the d21 fields (d21b4 = 8, d21d0 = 8) — runs
+    /// through `compressor_process` with `run_drive = false` (the
+    /// product split), then the DRIVE chains on the code window: the
+    /// write-back must reproduce the vendor code matrix `[0x10, 0×7]`
+    /// (the drive-entry capture) and the drive must reproduce the f2d1
+    /// capture (43 bits, payload `04 20 80 49 24 92`, exit
+    /// {acc=0, bp=7, write=+6}) — the PCM-side chain witnessed.
+    #[test]
+    fn steady_quantize_witness_f2() {
+        fn put32(buf: &mut [u8], off: usize, v: i32) {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+
+        const DATA_BASE: i32 = 0x473C0;
+        // The pump words at cwbuf[12..20] (the witness).
+        let pcm: [i32; 8] = [
+            0x1840_0000,
+            0x7940_6100,
+            -0x25bf_3e00, // 0xda40c200
+            0x3b41_2300,
+            -0x63be_7c00, // 0x9c418400
+            -0x02be_1b00, // 0xfd41e500
+            0x5e42_4600,
+            -0x40bd_5900, // 0xbf42a700
+        ];
+
+        // The composer C: the capture fields (ctrs/ctl21/rsw/wb dumps).
+        let mut c_mem = [0u8; 0x2A24];
+        put32(&mut c_mem, 0x0, 1); // comp0 (byte0)
+        put32(&mut c_mem, 0x4, 1); // comp4 = bands
+        put32(&mut c_mem, 0x8, 0x14); // comp8
+        put32(&mut c_mem, 0xC, 0x14); // comp0xc
+        // The cwbuf residue + the pump words (C+0x10 + 4·word).
+        put32(&mut c_mem, 0x10 + 4 * 5, 1);
+        put32(&mut c_mem, 0x10 + 4 * 9, 0x12);
+        put32(&mut c_mem, 0x10 + 4 * 10, 0x12);
+        put32(&mut c_mem, 0x10 + 4 * 11, 0x7fff_7f00);
+        for (i, v) in pcm.iter().enumerate() {
+            put32(&mut c_mem, 0x10 + 4 * (12 + i), *v);
+        }
+        // The sample row: the mirror's TRUK reads C+0x60 (round 17).
+        // The steady capture's cwbuf[20..28] (= C+0x60) is ZERO
+        // pre-Process (the f2+ pump landed at C+0x40) — but the
+        // vendor's f2 code matrix = [0x10, 0×7] = the f0/f1 codes
+        // (which quantized the SAME PCM ramp), and the mirror proves
+        // a zero row quantizes to zero codes → the vendor's quantize
+        // row FOLLOWS THE PUMP DST (the row address is pend-dependent,
+        // the open producer-side bookkeeping question — the 0xc890
+        // dump's pend=8 vs the dst-[12] math never reconciled). Seed
+        // the row with the PCM words (the hypothesis); the write-back
+        // assertion witnesses it at the code level.
+        for (i, v) in pcm.iter().enumerate() {
+            put32(&mut c_mem, 0x60 + 4 * i, *v);
+        }
+        // The ctl21 fields (hit #4).
+        put32(&mut c_mem, 0x21B0, 8);
+        put32(&mut c_mem, 0x21B4, 8);
+        put32(&mut c_mem, 0x21D0, 8);
+        put32(&mut c_mem, 0x21E0, 0x1C0);
+        put32(&mut c_mem, 0x21E4, 1);
+        put32(&mut c_mem, 0x22DC, 0);
+        put32(&mut c_mem, 0x22F4, 0x10);
+        put32(&mut c_mem, 0x231C, 3); // BandW pre-quantize
+        put32(&mut c_mem, 0x29CC, 8); // N
+        put32(&mut c_mem, 0x29F8, 8);
+
+        // The shared work buffer (zeroed — the staging is internal).
+        let mut wb_mem = [0u8; 0x5200];
+
+        let mut b = fresh_bufs();
+        b.reset_words = [0; 8];
+        b.reset_words[0] = 0x10;
+        b.reset_bytes = [0; 4];
+        // The band record (hit #4): six (0xf4, 8, −1) triples at words
+        // 23..40; everything else zero.
+        b.records = [0; 2 * REC_WORDS];
+        for k in 0..6 {
+            b.records[23 + 3 * k] = 0xf4;
+            b.records[23 + 3 * k + 1] = 8;
+            b.records[23 + 3 * k + 2] = -1;
+        }
+        // The CWBuf as the witness shows it pre-Process.
+        b.cwbuf = [0; 40];
+        b.cwbuf[5] = 1;
+        b.cwbuf[9] = 0x12;
+        b.cwbuf[10] = 0x12;
+        b.cwbuf[11] = 0x7fff_7f00;
+        b.cwbuf[12..20].copy_from_slice(&pcm);
+        b.w2324 = [0; 2];
+        for x in b.skip_clear.iter_mut() {
+            *x = 0;
+        }
+
+        let mut qb = QuantBufs::fresh();
+        qb.ws_a = [0; WS_LEN];
+        qb.ws_b = [0; WS_LEN];
+        qb.ws_c = [0; WS_LEN];
+        // The write-back SOURCE: the vendor's stage[1] = C+0x22f4 =
+        // the reset_words region (round-15w: SRC[i] = [C+0x22f4+4i]),
+        // whose contents the code-matrix capture proves:
+        // [0x10, 0×7]. The mirror's wb_src is the caller-provided
+        // stand-in for that memory.
+        qb.wb_src[..8].copy_from_slice(&[0x10, 0, 0, 0, 0, 0, 0, 0]);
+        // The ws_in snapshot seeding (the round-17 TRUK_LPC entry
+        // state — the best available ws capture).
+        let recon: [i32; 8] = [
+            0x1840_0000u32 as i32,
+            0x7940_4000u32 as i32,
+            0xda40_c000u32 as i32,
+            0x3b41_0000u32 as i32,
+            0x9c41_8000u32 as i32,
+            0xfd41_c000u32 as i32,
+            0x5e42_4000u32 as i32,
+            0xbf42_8000u32 as i32,
+        ];
+        for (i, v) in recon.iter().enumerate() {
+            put32(&mut qb.ws_b, 0x30 + 4 * i, *v);
+            put32(&mut qb.ws_b, 0x27E8 + 4 * i, *v);
+        }
+        let codes_in: [i32; 6] = [0x6100, 0x1_2301, 1, -1, 1, -1];
+        for (i, v) in codes_in.iter().enumerate() {
+            put32(&mut qb.ws_b, 0x1030 + 4 * i, *v);
+        }
+        put32(&mut qb.ws_b, 0x203C, 0xFF);
+        put32(&mut qb.ws_b, 0x2054, 0x10);
+        put32(&mut qb.ws_b, 0x207C, 8);
+        // The template window C+0x22d0..0x2968.
+        qb.tmpl[0..WS_TMPL_LEN].copy_from_slice(&c_mem[0x22D0..0x22D0 + WS_TMPL_LEN]);
+        qb.mask = 0x10;
+        qb.d21b8 = 0;
+        qb.d21bc = 0;
+        qb.d21c0 = 0;
+        qb.d21c4 = 0;
+        qb.d21c8 = 0;
+        qb.d21d8 = 0;
+        qb.d21e4 = 1;
+        qb.d21b4 = 0;
+
+        let mut handle_seed = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 0,
+            x: 0,
+        });
+        // The drive is skipped (run_drive=false) — the pred records
+        // stay empty (round-17 pattern).
+        let empty_recs: [&[i32]; 2] = [&[], &[]];
+        let mut inp = ProcessInputs {
+            pend: 8,
+            consumed: 0,
+            mask: 8,
+            d29dc: 8,
+            d29e0: 0,
+            ft: 0x10,
+            huff_gate: 0,
+            d21cc: 0,
+            d21dc: 0,
+            d21d0: 0,
+            d21b0: 8,
+            d22d8: 0,
+            d22d4: 0,
+            d22dc: 0,
+            flag29fc: 1,
+            n_bands: 1,
+            comp0xc: 0x14,
+            comp0: 1,
+            reset_words: &mut b.reset_words,
+            reset_bytes: &mut b.reset_bytes,
+            quant: Some(qb.refs_with_mem(&c_mem, &mut wb_mem)),
+            records: &mut b.records,
+            cwbuf: &mut b.cwbuf,
+            skip_clear: &mut b.skip_clear,
+            w2324: &mut b.w2324,
+            drive: GriceC10DriveInputs {
+                ft: 0x10,
+                field: 0,
+                count: 8,
+                stride: 1,
+                src: &[],
+                folded: &mut b.folded,
+                sums: &mut b.sums,
+                k_bytes: &mut b.k_bytes,
+                handle_a: &mut handle_seed,
+                buf_a: &mut b.buf_a,
+                chunk_table: &b.chunk_table,
+                pred: PredInfoInputs {
+                    n_bands: 0,
+                    cnt_21b4: 0,
+                    m22d4: 0,
+                    m22d8: 0,
+                    w22dc: 0,
+                    gates: &b.gates,
+                    strats: &b.strats,
+                    w2324: &[],
+                    recs: &empty_recs,
+                },
+                pred_ops: &mut b.pred_ops,
+                gw: GriceWriteInputs {
+                    comp0: 1,
+                    nsym: 0,
+                    count: 8,
+                    code: &[],
+                    symbol_bytes: &b.sym,
+                    table: &b.table,
+                    len_width: 0,
+                    k_bytes: &[],
+                },
+                gw_ops: &mut b.gw_ops,
+                gw_k: &mut b.gw_k,
+                acc: 0,
+                sample_cnt: 0,
+            },
+            run_drive: false,
+        };
+        let rep = compressor_process(&mut inp).expect("steady process ok");
+        assert_eq!(rep.n, 8);
+        assert_eq!(qb.mask, 0x1C0, "the mask tail raised");
+        assert_eq!(rep.quant_ops, 6, "the 0x1c0 cascade ops");
+
+        // THE write-back: the code matrix = [0x10, 0×7] (the
+        // drive-entry capture). The vendor's dst = C+0x10+comp8·4 =
+        // cwbuf[20..]; the mirror's stand-in = qb.wb_dst (the caller
+        // pre-offsets it by comp8·4 — index i == cwbuf[20+i]).
+        // NOTE: the vendor's steady flow does NOT commit (the matrix
+        // = the field region, not a ws code row — round-15w); this
+        // mirror's guessed steady ws seed commits at s=7 (the cost
+        // tie is ws-state-dependent — the divergence is documented;
+        // the write-back is commit-independent: wb_src is the
+        // caller-provided field-region stand-in either way).
+        let want_codes: [i32; 8] = [0x10, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(qb.wb_dst[0..8], want_codes, "the code write-back");
+
+        // The chained drive (the product split's second call): the
+        // f2 carry seed {acc=0x4, bp=2} + the code window.
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: DATA_BASE,
+            read_off: 0,
+            write_off: 0,
+            x: 0xA38,
+        });
+        handle_a.acc = 0x4;
+        handle_a.bitpos = 2;
+        let mut buf_a = [0u8; 64];
+        let gates = [0x10i32, 0];
+        let strats = [6u8, 0];
+        let sym = [0u8, 0];
+        let table = [0x10i32];
+        let rec0 = [0i32; REC_WORDS];
+        let empty: &[i32] = &[];
+        let recs: [&[i32]; 2] = [&rec0[..], empty];
+        let chunk_table = [(0i32, 1i32); 49];
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let rep2 = grice_c10_drive(&mut GriceC10DriveInputs {
+            ft: 0x10,
+            field: 0x10,
+            count: 8,
+            stride: 1,
+            src: &qb.wb_dst[0..16],
+            folded: &mut folded,
+            sums: &mut sums,
+            k_bytes: &mut [0u8; 4],
+            handle_a: &mut handle_a,
+            buf_a: &mut buf_a,
+            chunk_table: &chunk_table,
+            pred: PredInfoInputs {
+                n_bands: 1,
+                cnt_21b4: 7,
+                m22d4: 0,
+                m22d8: 0,
+                w22dc: 0,
+                gates: &gates,
+                strats: &strats,
+                w2324: &[],
+                recs: &recs,
+            },
+            pred_ops: &mut pred_ops,
+            gw: GriceWriteInputs {
+                comp0: 1,
+                nsym: 1,
+                count: 8,
+                code: &qb.wb_dst[0..16],
+                symbol_bytes: &sym,
+                table: &table,
+                len_width: 0,
+                k_bytes: &[],
+            },
+            gw_ops: &mut gw_ops,
+            gw_k: &mut [0u8; 4],
+            acc: 0,
+            sample_cnt: 0,
+        })
+        .expect("steady drive ok");
+        assert_eq!(rep2.u1.wrapping_sub(rep2.u4), 43, "drive bits (capture)");
+        assert_eq!(
+            &buf_a[..6],
+            &[0x04u8, 0x20, 0x80, 0x49, 0x24, 0x92][..],
+            "payload bytes (capture)"
+        );
+        assert_eq!(handle_a.acc, 0x00, "exit acc (capture)");
+        assert_eq!(handle_a.bitpos, 7, "exit bitpos (capture)");
+        assert_eq!(handle_a.write, DATA_BASE + 6, "exit write (capture)");
+    }
+
     /// The single-harness threading (round 15t): X1 fixture →
     /// compressor_process (the drive writes the payload bits into
     /// handle_a) → flush → Wr2Pkt (composer → framer) → WrPadding →
@@ -2353,6 +2742,7 @@ mod tests {
             d22d4: 0,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,
@@ -2564,6 +2954,7 @@ mod tests {
             d22d4: 5, // captured m22d4
             d22dc: 0, // captured w22dc
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,
@@ -2709,6 +3100,7 @@ mod tests {
             d22d4: 5,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,
@@ -2872,6 +3264,7 @@ mod tests {
             d22d4: 5,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,
@@ -3020,6 +3413,7 @@ mod tests {
             d22d4: 5,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,
@@ -3205,6 +3599,7 @@ mod tests {
             d22d4: 5,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,

@@ -160,6 +160,12 @@ def main():
                             (0x46BF0, 0x90), (0x46AB0, 0x30),
                             (0x472C0, 0x30),   # pending/consumed/remaining
                             (0x44940, 0x40),   # pump dest C+0x58..0x98
+                            # round-18 pump-witness round: the io struct
+                            # (state+0xc: io[0]/[4]/[8]/[0xc]/[0x10]/
+                            # [0x18]) + the CWBuf head (C+8 comp8 /
+                            # C+0xc / C+0x10..C+0x68 — words [0..22],
+                            # incl. the [12..20] f2+ pump dest).
+                            (0x44000, 0x20), (0x448F0, 0x60),
                             (0x45B80, 0x20),   # C+0x1298 comp / 0x12a5 mode
                             # round-15v: the Begain-input regions — at a
                             # stop INSIDE Begain these are the Begain-

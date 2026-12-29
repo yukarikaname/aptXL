@@ -155,6 +155,7 @@ macro_rules! mk_inputs {
             d22d4: 5,
             d22dc: 0,
             flag29fc: 0,
+            run_drive: true,
             n_bands: 1,
             comp0xc: 0x40,
             comp0: 1,

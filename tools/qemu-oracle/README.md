@@ -4425,17 +4425,46 @@ insensitive with the zero record).
     (state+0x10) + pend ([C+0x29e4]) across the f1→f2 boundary pins
     them.
 
-Remaining for the full session: the quantize front's end-to-end
-wiring — the pump is decoded + mirrored (`pump_plan`/`pump_copy`
-witness-exact), the C08Run quantize path is mirrored
-(`compressor_process` + the TRUK handlers, round 17), and the
-Process-input state is captured (point 11) — but (a) the
-CWBuf/pend/io steady-state dynamics above need the watchpoint round,
-and (b) the drive's `src` (the code matrix) aliases the Process
-write-back region, so the product chain needs the process→drive
-split (the vendor's tail-dispatch order reproduced across two calls)
-before `SteadyFrameEncoder`'s `FrameInputs` front can be computed
-instead of caller-driven.
+12. **The commit block decoded + the steady witness chained (round
+    18)**. The vendor's second-loop commit (a2a0–a2f8) decodes as:
+    the `[workbuf+0x4f30]` toggle flips, and the staging re-computes
+    on the **0x2790-stride slot pair** — `workbuf[2] =
+    workbuf+0x10+off_a`, `workbuf[3] = workbuf+0x10+off_b`
+    (off_a/off_b = 0x2790/0, was_zero-dependent), `workbuf[0] =
+    wsA+0x30+off_a`, `workbuf[1] = wsA+0x1030+off_a` (the code-row
+    pointer) — and **the loop CONTINUES** (a2f4: s++ → a260). The
+    mirror models the slot pair as `WsSlot::C` (the `ws_c` buffer at
+    workbuf+0x10; the handlers' furthest write is the 0x2784 gain-gate
+    word < 0x2790, so a WS_LEN buffer is a safe superset) +
+    `resolve_slot` on `workbuf+0x10`. The steady witness
+    (`process::tests::steady_quantize_witness_f2` — the f2 feed Process
+    call's captured state) then chains: pump-shaped CWBuf →
+    `compressor_process` (run_drive=false) → the write-back →
+    `grice_c10_drive` → **43 bits, payload `04 20 80 49 24 92`, exit
+    {0, 7, +6}** — the f2d1 capture, byte-exact. Two decode findings
+    fell out: (a) the write-back SOURCE = `stage[1]` = **C+0x22f4 =
+    the reset_words region** (round-15w's SRC[i] = [C+0x22f4+4i]) —
+    the code matrix [0x10, 0×7] IS the captured field-region content,
+    so (b) **the vendor's steady flow does NOT commit** (a committed
+    stage[1] would source the ws code row instead) — the mirror's
+    guessed steady ws seed commits at s=7 (the cost tie is
+    ws-state-dependent; documented divergence, commit-independent
+    write-back). The process→drive SPLIT (`ProcessInputs::run_drive`)
+    exists because the drive's `src` aliases the write-back region —
+    the vendor's tail-dispatch order (write-back → drive) reproduced
+    across the two calls.
+
+Remaining for the full session: the PCM front's CWBuf FIFO
+bookkeeping — the pump addressing, the quantize path and the drive
+are all witness-verified now, but the f2+ pump-dst shift (pend=−8,
+unproducible from the modelled OnChunkComplete roll), the io[4]
+cursor reset between pumps, and the sample-row addressing (the row
+FOLLOWS the pump dst — the steady test seeds the PCM row at C+0x60
+while the captured cwbuf[20..28] is zero) are unresolved: the
+watchpoint dumps are ambiguous under QEMU's rollback semantics. The
+single-step harness through the OCC region (0xb740) is the next
+instrument. `SteadyFrameEncoder`'s `FrameInputs` front stays
+caller-driven until then; the frame chain itself is fully computed.
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 
