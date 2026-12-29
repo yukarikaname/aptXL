@@ -99,7 +99,7 @@ pub struct TrukFixReport {
     pub gain_shift: i32,
 }
 
-fn rd32(buf: &[u8], off: usize) -> Result<i32, TrukFixError> {
+pub(crate) fn rd32(buf: &[u8], off: usize) -> Result<i32, TrukFixError> {
     let end = off.checked_add(4).ok_or(TrukFixError::RegionTooSmall)?;
     if end > buf.len() {
         return Err(TrukFixError::RegionTooSmall);
@@ -112,7 +112,7 @@ fn rd32(buf: &[u8], off: usize) -> Result<i32, TrukFixError> {
     ]))
 }
 
-fn wr32(buf: &mut [u8], off: usize, v: i32) -> Result<(), TrukFixError> {
+pub(crate) fn wr32(buf: &mut [u8], off: usize, v: i32) -> Result<(), TrukFixError> {
     let end = off.checked_add(4).ok_or(TrukFixError::RegionTooSmall)?;
     if end > buf.len() {
         return Err(TrukFixError::RegionTooSmall);
@@ -121,28 +121,28 @@ fn wr32(buf: &mut [u8], off: usize, v: i32) -> Result<(), TrukFixError> {
     Ok(())
 }
 
-fn rd32_off(buf: &[u8], off: isize) -> Result<i32, TrukFixError> {
+pub(crate) fn rd32_off(buf: &[u8], off: isize) -> Result<i32, TrukFixError> {
     if off < 0 {
         return Err(TrukFixError::RegionTooSmall);
     }
     rd32(buf, off as usize)
 }
 
-fn hex_abs(v: i32) -> i32 {
+pub(crate) fn hex_abs(v: i32) -> i32 {
     if v == i32::MIN { i32::MAX } else { v.abs() }
 }
 
-fn asr32(v: i32, shift: i32) -> i32 {
+pub(crate) fn asr32(v: i32, shift: i32) -> i32 {
     let s = (shift as u32) & 31;
     v >> s
 }
 
-fn shl32(v: i32, shift: i32) -> i32 {
+pub(crate) fn shl32(v: i32, shift: i32) -> i32 {
     let s = (shift as u32) & 31;
     v.wrapping_shl(s)
 }
 
-fn read_sample(
+pub(crate) fn read_sample(
     c: &[u8],
     sample_row: isize,
     stride_bytes: isize,

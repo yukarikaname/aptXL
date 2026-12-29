@@ -5030,6 +5030,34 @@ framing are all witness-exact.
     trukfix.rs) is the next build; the witness then needs the ws
     staging capture from the flow desc8/descC source.
 
+29. **The witness dataset is COMPLETE — the ws staging captured
+    from the right source (round 20)**. The point-26 miss resolves:
+    the flow dump's `desc8/descC` are **[0x38008]/[0x3800C]** — the
+    workbuf-head desc words the C08Run a144/a14c rewrite (NOT
+    ENC_DESC[8]/[0xc], which are the output buffers). The probe's ws
+    windows now read that source; the COMP=480 capture
+    (`.scratch/op480_ws2.log`) lands the operating-point ws state:
+
+    - **hit1 (f0 call1 INPUT)**: ws+0x0 carries the quantiser state
+      (L/scale/history: `1, 0x075ba7c8, 0x1fffffff, 0x3fff8000 (≈Q0.5),
+      0x013d952f, 0x17b (379), 0x254 (596)`); the code row (ws+0x1030)
+      reads `[0, 1×7]`; the template region (ws+0x2030) carries the
+      `0xff`/`2` markers; ws+0x27e0 holds the recon row (the ascending
+      ramp values).
+    - **hit2 (f0 call2 = call1's OUTPUT)**: the state words transition
+      to the small values (`1, 0x2c, 0x19, 0x3fff8000`), the code row
+      becomes `[0, 0xc2×7]` (0xc2 = ramp sample 2 — the quantised
+      codes), the recon rows shift to the pump-word scale
+      (`0x5af000…` / `0x1840000…` = the S24 ramp <<6), and wsB+0x27e0
+      carries the pumped row copy.
+
+    With point 28's recipe, the mirror inputs (`.scratch/
+    op480_witness_ref.txt`), the expected outputs (the hit-2 diff +
+    this capture) and the cascade validation (point 25), the
+    `steady_op480_witness` build has every ground truth it needs —
+    the remaining work is the `r3fix.rs` wiring module and the test
+    itself.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
