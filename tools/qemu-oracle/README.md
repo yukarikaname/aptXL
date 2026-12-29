@@ -4398,13 +4398,44 @@ insensitive with the zero record).
     stream cross-frame). The wo-sync invariant is resolved (see
     point 6 — the PointerUpdate desc store).
 
+11. **The Process-input state — captured (round 18,
+    `.scratch/pump_inputs.log`)**. The `0xc890` dump extended with
+    the ctl21/rsw22f4/huff/nmask/rec1b10 windows: the steady-state
+    Process inputs are fully characterized — mask `[0x21e0] = 0x1c0`
+    (the TRUK strategy bits, round 12's "mask armed" output),
+    huff gate = 0 (the c520 dispatch route), N mask `[0x29f8] = 8`
+    (N = 8), `reset_words[0] = 0x10` (the P0 gate), `d21cc = 0` /
+    `d21dc = 0` / `d22d8 = 0` / `d22d4 = 0` / `d22dc = 0` (the
+    current image), `d21b0 = 8`, `d21d0 = 0xa`, `d21e4 = 1`,
+    consumed = 0 pre-Process, the band record = six (0xf4, 8, −1)
+    triples at words 23..40 (f1+; f0 has the single init triple at
+    20..22), and `[0x21b4]` counts DOWN per frame (f1: 9 → f2: 8 →
+    f3: 7 — the per-frame evolution the steady test must carry).
+    The frame→hit map: f0 = 1 Process trigger (Loop B only), f1-f3
+    = 2 each (feed + Loop B) — 7 hits.
+    **The CWBuf/pend/io dynamics beyond the f0/f1-feed shape have
+    open unknowns** (the next watchpoint round): from f2 on, the pump
+    dst shifts to cwbuf[12..20] (pend = −8 — the OnChunkComplete
+    `remaining = pend − consumed` roll cannot produce it from the
+    modelled sequence), the residue block shifts left 8 words
+    ([13]→[5] — below the compaction base, unmodelled), and the
+    Loop-B re-pump reads src from io[4] = 0 again (the cursor reset
+    between pumps is unattributed — the witness proves the re-pumped
+    words = the frame's first 8). A watchpoint round on io[4]
+    (state+0x10) + pend ([C+0x29e4]) across the f1→f2 boundary pins
+    them.
+
 Remaining for the full session: the quantize front's end-to-end
-wiring — the pump is now decoded + mirrored (`pump_plan`/`pump_copy`
-witness-exact), and the C08Run quantize path is mirrored
-(`compressor_process` + the TRUK handlers), but the Process-input
-state at the f2 Process call (the record/mask/d22d8 fields the
-steady-state run carries) is not yet captured, so
-`SteadyFrameEncoder`'s `FrameInputs` front stays caller-driven.
+wiring — the pump is decoded + mirrored (`pump_plan`/`pump_copy`
+witness-exact), the C08Run quantize path is mirrored
+(`compressor_process` + the TRUK handlers, round 17), and the
+Process-input state is captured (point 11) — but (a) the
+CWBuf/pend/io steady-state dynamics above need the watchpoint round,
+and (b) the drive's `src` (the code matrix) aliases the Process
+write-back region, so the product chain needs the process→drive
+split (the vendor's tail-dispatch order reproduced across two calls)
+before `SteadyFrameEncoder`'s `FrameInputs` front can be computed
+instead of caller-driven.
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 

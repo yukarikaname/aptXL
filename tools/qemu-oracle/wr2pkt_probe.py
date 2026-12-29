@@ -300,9 +300,13 @@ def run(s, proc, max_stops):
             print(f"   ctrs:  byte0={b0:#x} bands={c0[1] if len(c0) > 1 else -1} "
                   f"comp8={c0[2] if len(c0) > 2 else -1:#x} c0c={c0[3] if len(c0) > 3 else -1:#x}")
             if cnt and len(cnt) >= 12:
-                print(f"          cap={cnt[0]:#x} N={cnt[1]:#x} pend={cnt[8]:#x} "
-                      f"cons={cnt[9]:#x} d29dc={cnt[4]:#x} d29e0={cnt[6]:#x} "
-                      f"budget={cnt[11]:#x}")
+                # The word indices: 0x29c8=cnt[0] cap, 0x29cc=cnt[1] N,
+                # 0x29d8=cnt[4], 0x29dc=cnt[5], 0x29e0=cnt[6],
+                # 0x29e4=cnt[7] pend, 0x29e8=cnt[8] consumed,
+                # 0x29f0=cnt[10] budget.
+                print(f"          cap={cnt[0]:#x} N={cnt[1]:#x} "
+                      f"d29dc={cnt[5]:#x} d29e0={cnt[6]:#x} pend={cnt[7]:#x} "
+                      f"cons={cnt[8]:#x} budget={cnt[10]:#x}")
             elif cnt:
                 print(f"          cnt={words_hex(cnt, len(cnt))}")
             # The quantize-front state at the Process call: the workbuf
