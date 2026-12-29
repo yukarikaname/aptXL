@@ -291,6 +291,21 @@ def run(s, proc, max_stops):
         if pc == 0x6F30:
             ad = memread(r2 & 0xFFFFFFFF, 28)
             print(f"   arg3(desc): {words_hex(ad, 7)}")
+        # The quantiser table pointer slots (point 33): the Setup
+        # jump-table's pc-relative pointer table (0x66dc/0x66e4 read
+        # [0x101b4]/[0x101b8] for bits<=9, [0x101bc]/[0x101c0] for
+        # bits>9) — the file slots are relocation-zero; the runtime
+        # values are the resolved table addresses. Dump the slots and
+        # follow them (the first 8 words of each target identify the
+        # dq/incr/log arrays).
+        slots = memread(0x101B4, 16)
+        if slots:
+            print(f"   tblslots: {words_hex(slots, 4)}")
+            for k, nm in ((0, "t0"), (4, "t1"), (8, "t2"), (12, "t3")):
+                p = slots[k] & 0xFFFFFFFF
+                if p:
+                    tw = memread(p, 32)
+                    print(f"   {nm}@{p:#x}: {words_hex(tw, 8)}")
         # The CMFB analysis capture (0x5f60 = CmfbPRPDAnalysisFilter8Bands
         # entry, round-20 point 21): r0 = the analysis state, r1/r2 = the
         # per-input descriptor structs (fields +0/+4/+8/+0x18 per the

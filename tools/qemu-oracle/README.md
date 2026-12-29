@@ -5176,6 +5176,37 @@ framing are all witness-exact.
     residue re-appears at the f0 second-half Wr2Pkt — the same
     steady tail the Begain entries carry.
 
+33. **The quantiser tables are extracted — the symbol table was the
+    whole key (round 23)**. The v3 `.so` carries FULL SYMBOL NAMES for
+    every quantiser array (`llvm-readelf -s`): `nu_logTable` (32 u32
+    Q22), `nu_q{2..9}incr16` (the delta-log increments,
+    `2^(B-1)+1` signed i16, leading 0) and `nu_dq{2..9}bit16` (the
+    decision levels). The QEMU slot-dump run (the Setup jump-table's
+    pointer table at 0x101b4-c — file-relocated-zero, runtime-resolved)
+    cross-confirms: the slots land on `nu_q2incr16`/`nu_dq9bit16`/
+    `nu_q9incr16`/`nu_dq3bit16`, and the rodata layout is contiguous
+    (the log table at 0xdb10 ends exactly where the incr tables begin
+    at 0xdb90).
+
+    **The format discovery**: `nu_dq{B}bit16` is stored as i16 PAIRS
+    that reinterpreted as i32-LE are the quantiser's decision levels —
+    the i32 view is monotone with `dq[0] == -dq[1]` and exactly
+    `2^(B-1)+1` entries, for every B=2..9 (verified: B=9 → 257 i32,
+    first4 = -311808, 311808, 935424, 1559040). That IS the mirror's
+    `QuantTables.dq` contract. `nu_logTable`'s geometric ratio
+    (~1.022 ≈ 2^(1/32), Q22 seed 2^22) matches the
+    `nu_logTable[(L>>3)&0x1f]` scale ladder exactly.
+
+    The tooling: `tools/extract_tables/extract_tables.py` (symbol
+    cross-check against the live ELF + the format assertions + the
+    gitignored `.scratch/tables/` output) and the gated
+    `aptx-pwcodec/tests/extracted_tables.rs` (a fresh clone skips it;
+    with the extraction present it re-asserts the contract for
+    B=2..9, builds the B=9 quantiser and smoke-runs it). The tables
+    themselves stay caller-injected per the repo rule — the byte-exact
+    witness alignment (the codes feeding the packetize chain) is the
+    next item, now unblocked.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
