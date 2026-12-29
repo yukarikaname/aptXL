@@ -436,17 +436,14 @@ pub fn ax_block_r3_fix(
     })
 }
 
-/// The quantiser's decision-level window at `idx`. ASSUMPTION-flagged:
-/// the scaling table — the caller-injected dq arrays stand in until
-/// the witness pins the vendor's source (the rodata table behind the
-/// 0x88a8 pointer load).
+/// The quantiser's decision-level window at `idx` — the scaling
+/// chain's table read through the injected dq arrays. ASSUMPTION
+/// (point 28, still open): the vendor's scaling chain may read a
+/// DIFFERENT rodata table (the 0x88a8 pointer load) — the dq window
+/// is the mirror's best-evidenced source until that decode lands;
+/// the neutral fallback keeps the chain total on an out-of-range idx.
 fn quant_dq_at(quant: &R3Quantizer<'_>, idx: usize) -> i32 {
-    // The R3Quantizer owns the tables; when its dq window is reachable
-    // the witness swaps this for the real read. The neutral 1 keeps the
-    // chain arithmetic total for now.
-    let _ = quant;
-    let _ = idx;
-    1
+    quant.dq_at(idx).unwrap_or(1)
 }
 
 #[cfg(test)]

@@ -5207,6 +5207,25 @@ framing are all witness-exact.
     witness alignment (the codes feeding the packetize chain) is the
     next item, now unblocked.
 
+    **The first real-table witness run — and the gap it names (the
+    state seed)**. `steady_op480_witness_real_tables` (gated on the
+    extraction) drives the hit-1 input stack through the full Process
+    with the extracted B=9 tables. The structural invariants hold
+    (the run completes, the code-row head zero, non-zero codes), and
+    the codes print for the comparison — but they do NOT match the
+    vendor's hit-2 wsB+0x1030 row yet: the mirror produces small
+    oscillating values (`[0, 85, 140, -147, -96, -24, 61, 128]`)
+    where the vendor shows the 0xc2-saturated pattern with the
+    0xc20 = 0xc2<<4 stride (`[0, 194, 3104, 0, 3104, 0, 3104, 0]`).
+    The divergence traces to the **quantiser state seed**: the witness
+    seeds the state from the record triple (l=244, scale=8 via Phase
+    0a), while the vendor's call-1 R3Q runs on the CARRIED state (the
+    hit-1 ws+0x0 words: `0x075ba7c8 / 0x1fffffff / 0x3fff8000 /
+    0x013d952f / 0x17b / 0x254`). The reconciliation — tracing the
+    vendor's quantiser ctx at the call-1 R3Q entry (a QEMU capture at
+    the R3Q call, or the deeper static decode of the ctx hand-off) —
+    is the next item; the vendor-equality assertion returns with it.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

@@ -329,6 +329,13 @@ impl<'a> R3Quantizer<'a> {
     pub fn ctx8(&self) -> i32 {
         self.ctx8
     }
+
+    /// The decision-level array entry `idx` — the scaling chain's
+    /// table read (`axBlock_R3_FIX`'s clamp/shift chain indexes the
+    /// injected dq window; point 28's flagged table source).
+    pub fn dq_at(&self, idx: usize) -> Option<i32> {
+        self.tables.dq.get(idx).copied()
+    }
 }
 
 /// Mirror of `AxConvergentRoundS32` (`0x5020`): round a 64-bit value to the

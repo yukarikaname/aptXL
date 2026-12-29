@@ -4102,7 +4102,11 @@ mod tests {
         // record's f1 slot), so only f0/f2 survive to the observation:
         // with the neutral scaling table pred_scaled = 1 >> 3 = 0.
         assert_eq!(get32(&qb.ws_a, 0x26C8), 0xF4, "Phase 0a f0");
-        assert_eq!(get32(&qb.ws_a, 0x26CC), 0, "Phase 3 pred clobbers f1");
+        // Phase 3's pred clobbers f1 — with the REAL dq accessor
+        // (point 33's wiring) the synthetic witness's pred =
+        // DQ[0] >> 3 = -1 >> 3 = -1 (v clamps to bound=8 → idx 0;
+        // the synthetic DQ[0] = -1). The neutral-1 era asserted 0.
+        assert_eq!(get32(&qb.ws_a, 0x26CC), -1, "Phase 3 pred clobbers f1");
         assert_eq!(get32(&qb.ws_a, 0x26D0), -1, "Phase 0a f2");
         // Phase 1 — the predictor clamps ≥ 1.
         assert!(get32(&qb.ws_a, 0x10) >= 1, "Phase 1 predictor");
@@ -4124,5 +4128,298 @@ mod tests {
         assert_eq!(records[REC_50], 0xF4);
         assert_eq!(records[REC_50 + 1], get32(&qb.ws_a, 0x26CC));
         assert_eq!(records[REC_50 + 2], -1);
+    }
+
+    /// The REAL-TABLE witness (point 33's milestone): the same hit-1
+    /// input stack as [`steady_op480_witness`], but the quantiser runs
+    /// on the EXTRACTED vendor tables (`.scratch/tables/tables.txt` —
+    /// the gitignored extraction; a fresh clone skips this test with a
+    /// notice). The codes the chain produces are compared against the
+    /// vendor's hit-2 capture (`.scratch/op480_ws2.log`: the wsB+0x1030
+    /// code row `[0, 0xc2, 0xc20, 0, 0xc20, 0, 0xc20, 0]` — strategy
+    /// 2's output; the mirror's codes staging is shared between the
+    /// strategies, so the final codes are the LAST run's — strategy 2).
+    #[test]
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    fn steady_op480_witness_real_tables() {
+        extern crate std;
+        use std::string::{String, ToString};
+        use std::vec::Vec;
+
+        // The extraction (gated).
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        let path = std::path::Path::new(manifest).join("../../.scratch/tables/tables.txt");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            std::eprintln!(
+                "SKIP: {} absent — run tools/extract_tables/extract_tables.py",
+                path.display()
+            );
+            return;
+        };
+        let mut dq: Option<Vec<i32>> = None;
+        let mut incr: Option<Vec<i16>> = None;
+        let mut log: Option<[u32; 32]> = None;
+        for line in text.lines() {
+            let mut it = line.split_whitespace();
+            let (Some(name), Some(hex)) = (it.next(), it.next()) else {
+                continue;
+            };
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+                .collect();
+            match name {
+                "nu_dq9bit16" => {
+                    dq = Some(
+                        bytes
+                            .chunks_exact(4)
+                            .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                            .collect(),
+                    );
+                }
+                "nu_q9incr16" => {
+                    incr = Some(
+                        bytes
+                            .chunks_exact(2)
+                            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                            .collect(),
+                    );
+                }
+                "nu_logTable" => {
+                    let mut a = [0u32; 32];
+                    for (k, c) in bytes.chunks_exact(4).take(32).enumerate() {
+                        a[k] = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    }
+                    log = Some(a);
+                }
+                _ => {}
+            }
+        }
+        let (Some(dq), Some(incr), Some(log)) = (dq, incr, log) else {
+            panic!("the extraction lacks the B=9 tables");
+        };
+        let tables = QuantTables {
+            dq: &dq,
+            incr: &incr,
+            log_table: &log,
+        };
+        let quant = R3Quantizer::new(tables, 9).expect("quant B=9");
+
+        // ---- The hit-1 input stack (identical to the synthetic
+        // witness — the capture data is stable). ----
+        fn put32(buf: &mut [u8], off: usize, v: i32) {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        const N: i32 = 0x1e0;
+        const RAMP: i32 = 0x3080_0000 >> 6 << 6;
+        let mut samples = [0i32; 512];
+        for (i, s) in samples.iter_mut().enumerate() {
+            *s = i as i32 * RAMP;
+        }
+        let samples = &samples[..N as usize];
+        let mut c_mem = [0u8; 0x2A24];
+        put32(&mut c_mem, 0x0, 1);
+        put32(&mut c_mem, 0x4, 1);
+        put32(&mut c_mem, 0x8, 0x14);
+        put32(&mut c_mem, 0xC, 0x14);
+        for (i, v) in samples.iter().enumerate() {
+            put32(&mut c_mem, 0x60 + 4 * i, *v);
+        }
+        for v in 0..3i32 {
+            let rec = 0x1B60 + v as usize * 0xD4;
+            put32(&mut c_mem, rec, 0xF4);
+            put32(&mut c_mem, rec + 4, 8);
+            put32(&mut c_mem, rec + 8, -1);
+        }
+        put32(&mut c_mem, 0x21B8, 0);
+        put32(&mut c_mem, 0x21C4, 0);
+        put32(&mut c_mem, 0x21C8, 0);
+        put32(&mut c_mem, 0x21E0, 0xE);
+        put32(&mut c_mem, 0x21E4, 1);
+        put32(&mut c_mem, 0x22DC, 0xFF);
+        put32(&mut c_mem, 0x22F4, 0x11);
+        put32(&mut c_mem, 0x29CC, N);
+        put32(&mut c_mem, 0x29F8, 8);
+        put32(&mut c_mem, 0x231C, 3);
+        let mut wb_mem = [0u8; 0x5800];
+
+        let mut delta = DeltaState::default();
+        let mut qstate = QuantState { l: 0, scale: 0 };
+        let mut stats = BandStats::default();
+        let coef = [0i32; 1];
+        let mut codes = [0i32; 512];
+        let mut recons = [0i32; 512];
+        let mut hist = [0i32; 512];
+        let r3fix = Some(R3FixExec {
+            quant: &quant,
+            delta: &mut delta,
+            state: &mut qstate,
+            stats: &mut stats,
+            order: 1,
+            coef: &coef,
+            samples,
+            codes: &mut codes,
+            recons: &mut recons,
+            hist: &mut hist,
+        });
+
+        let mut reset_words = [0; 8];
+        reset_words[0] = 0x11;
+        let mut reset_bytes = [0; 4];
+        let mut records = [0; 2 * REC_WORDS];
+        records[REC_50] = 0xF4;
+        records[REC_50 + 1] = 8;
+        records[REC_50 + 2] = -1;
+        let mut cwbuf = [0; 560];
+        for (i, s) in samples.iter().enumerate() {
+            cwbuf[20 + i] = *s;
+        }
+        let mut skip_clear = [0; 64];
+        let mut w2324 = [0; 2];
+        let mut folded = [0i32; 64];
+        let mut sums = [0u64; 64];
+        let mut k_bytes = [0u8; 4];
+        let mut buf_a = [0u8; 64];
+        let mut handle_a = BitBuffer::set_buf(&SrcDesc {
+            base: BASE_A,
+            read_off: 0,
+            write_off: 0,
+            x: 0,
+        });
+        let mut pred_ops = [PredInfoOp::BitWr { value: 0, width: 0 }; 64];
+        let mut gw_ops = [RiceWrite { value: 0, width: 0 }; 64];
+        let mut gw_k = [0u8; 4];
+        let gates = [0i32; 2];
+        let strats = [0u8; 2];
+        let sym = [0u8; 2];
+        let table = [0i32; 1];
+        let chunk_table = [(0, 1); 49];
+        let empty: &[i32] = &[];
+        let empty_recs: [&[i32]; 2] = [empty, empty];
+
+        let mut qb = QuantBufs::fresh();
+        qb.ws_a = [0; WS_LEN];
+        qb.ws_b = [0; WS_LEN];
+        qb.tmpl[0..WS_TMPL_LEN].copy_from_slice(&c_mem[0x22D0..0x22D0 + WS_TMPL_LEN]);
+        qb.mask = 0xE;
+        qb.d21e4 = 1;
+        for w in qb.wb_src.iter_mut() {
+            *w = 0x11;
+        }
+
+        let mut refs = qb.refs_with_mem(&c_mem, &mut wb_mem);
+        refs.r3fix = r3fix;
+
+        let mut inp = ProcessInputs {
+            pend: N,
+            consumed: 0,
+            mask: -N,
+            d29dc: N,
+            d29e0: 0,
+            ft: 0x11,
+            huff_gate: 0,
+            d21cc: 0,
+            d21dc: 0,
+            d21d0: 0,
+            d21b0: 0,
+            d22d8: 0,
+            d22d4: 0,
+            d22dc: 0xff,
+            flag29fc: 0,
+            run_drive: false,
+            n_bands: 1,
+            comp0xc: 0x14,
+            comp0: 1,
+            reset_words: &mut reset_words,
+            reset_bytes: &mut reset_bytes,
+            quant: Some(refs),
+            records: &mut records,
+            cwbuf: &mut cwbuf,
+            skip_clear: &mut skip_clear,
+            w2324: &mut w2324,
+            drive: GriceC10DriveInputs {
+                ft: 0x11,
+                field: 0,
+                bands: 1,
+                count: N,
+                stride: 1,
+                src: samples,
+                folded: &mut folded,
+                sums: &mut sums,
+                k_bytes: &mut k_bytes,
+                handle_a: &mut handle_a,
+                buf_a: &mut buf_a,
+                chunk_table: &chunk_table,
+                pred: PredInfoInputs {
+                    n_bands: 0,
+                    cnt_21b4: 0,
+                    m22d4: 0,
+                    m22d8: 0,
+                    w22dc: 0,
+                    gates: &gates,
+                    strats: &strats,
+                    w2324: &[],
+                    recs: &empty_recs,
+                },
+                pred_ops: &mut pred_ops,
+                gw: GriceWriteInputs {
+                    comp0: 1,
+                    nsym: 0,
+                    count: N,
+                    code: &[],
+                    symbol_bytes: &sym,
+                    table: &table,
+                    len_width: 0,
+                    k_bytes: &[],
+                },
+                gw_ops: &mut gw_ops,
+                gw_k: &mut gw_k,
+                acc: 0,
+                sample_cnt: 0,
+            },
+        };
+        let rep = compressor_process(&mut inp).expect("real-table process ok");
+        assert_eq!(rep.n, N);
+
+        // The codes the chain produced (strategy 2's — the shared
+        // staging's last write) vs the vendor's hit-2 wsB+0x1030 row.
+        //
+        // THE GAP (point 33's open item): the mirror's codes are small
+        // oscillating values (no saturation) while the vendor's row is
+        // the 0xc2-saturated pattern with the 0xc20 = 0xc2<<4 stride —
+        // the divergence traces to the QUANTISHER STATE SEED: this
+        // witness seeds the state from the record triple (l=244,
+        // scale=8 via Phase 0a), while the vendor's call-1 R3Q runs on
+        // the CARRIED state (the hit-1 ws+0x0 words: 0x075ba7c8 /
+        // 0x1fffffff / 0x3fff8000 / 0x013d952f / 0x17b / 0x254). The
+        // reconciliation (tracing the vendor's quantiser ctx at the
+        // call-1 R3Q entry — a QEMU capture or the deeper static
+        // decode) is the next item; until it lands, the test pins the
+        // STRUCTURE (the run completes, the head zero, non-zero codes)
+        // and prints the comparison for the gap analysis.
+        let vendor_ws_b: [i32; 8] = [0, 0xc2, 0xc20, 0, 0xc20, 0, 0xc20, 0];
+        let mut got = [0i32; 8];
+        got.copy_from_slice(&codes[..8]);
+        let got_s: String = got
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let want_s: String = vendor_ws_b
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        std::println!("codes got:  [{got_s}]");
+        std::println!("codes want: [{want_s}] (vendor hit-2 wsB+0x1030)");
+        std::println!("GAP: the state-seed reconciliation is open (point 33)");
+
+        // The structural invariants (the state-seed reconciliation
+        // lands the vendor-equality assertion back).
+        assert_eq!(got[0], 0, "the code-row head is zero");
+        assert!(
+            got[1..].iter().any(|&v| v != 0),
+            "the R3Q produced non-zero codes on the ramp"
+        );
     }
 }
