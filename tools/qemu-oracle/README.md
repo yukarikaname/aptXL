@@ -4362,12 +4362,49 @@ insensitive with the zero record).
      0xc89c) never stop; probe at the packet head / return address
      (0x4540, 0xc890).
 
-Remaining for the full session: the pump copy addressing (the
-caller-supplied offsets until the pump-time CWBuf watchpoint lands)
-and the public session API — the Begain carry chain now COMPUTES
-(`FramerBegainOut::Overlap`, the `Rf2` fixtures) so the frames chain
-without seeded carries. The wo-sync invariant is resolved (see point
-6 — the PointerUpdate desc store).
+9. **The pump copy addressing — WITNESS-PINNED (round 18,
+   `.scratch/pump_witness.log`)**. The probe at `0xc890` (the
+   ComprRun Process-call site — POST-pump, PRE-quantize, so the
+   round-15w in-place write-back has not run yet) dumps the CWBuf +
+   the io struct (state+0xc) + the counter fields at every Process
+   trigger. The loop body (0xc7a4–0xc7d0) resolves exactly:
+   `dst_i = C+0x10 + comp8·4 + pend·byte0·4 + i·(byte0·4)` (bytes),
+   `src_i = io[0] + io[4] + i·r18`, `r18 = (io_step & ~3) |
+   (dst_off & 3)` — the insert's low bits are always 0 (both terms
+   are ·4) → `r18 = io_step & ~3 = 8` for the oracle; `*dst_i =
+   (*src_i) << 6`. The same-packet old-value rule resolves the
+   loop-body ordering (the `r5 += r18` / `r3 += r4` writes are not
+   `.new` when the read/store consume them → post-increment form:
+   the first iteration reads `src_base`, stores `dst_base`).
+   Witness (frame 0): io[0] = 0x52000, io[4] = 0 → 0x40 (post,
+   `io_step·n`), io[8] = 0x60000, io[0x18] = 8; comp8 = [C+8] = 0x14,
+   byte0 = [C+0] = 1, cap = 8, pend = 0 → cwbuf[20..28] (= C+0x60..
+   C+0x7C, the code-matrix region) = the driver's planted PCM
+   (`hw[k] = (k·0x61) & 0xFFFF`, restarting per 0x780-byte ring
+   slot) at an **8-byte source stride (2 words — the consecutive-
+   source reading is refuted)** and a 4-byte dest stride; all 8
+   words hand-verified + pinned by
+   `compr_run::tests::pump_plan_witness_frame0_frame1`. Frame 1
+   (io[0] = 0x52780 → src_word 480) reproduces the same words (the
+   pattern repeats per slot). The `n` avail term carries one open
+   static ambiguity: the 0xc774 divsi3 (r0/r1 convention) reads
+   `((io[8]−io[4])/io_step) & ~7` vs the round-16a `(io[8]−io[4]) &
+   ~7` — cap-bound in the oracle, witness-indistinguishable;
+   `pump_word_count` keeps the tested form.
+10. **The executor + the carry chain (round 18)**: the Begain carry
+    COMPUTES (`FramerBegainOut::Overlap`, the `Rf2` fixtures) and
+    `encoder::SteadyFrameEncoder::run_frame` chains the whole
+    steady-state frame seedless (the f2→f3 test runs the capture
+    stream cross-frame). The wo-sync invariant is resolved (see
+    point 6 — the PointerUpdate desc store).
+
+Remaining for the full session: the quantize front's end-to-end
+wiring — the pump is now decoded + mirrored (`pump_plan`/`pump_copy`
+witness-exact), and the C08Run quantize path is mirrored
+(`compressor_process` + the TRUK handlers), but the Process-input
+state at the f2 Process call (the record/mask/d22d8 fields the
+steady-state run carries) is not yet captured, so
+`SteadyFrameEncoder`'s `FrameInputs` front stays caller-driven.
 
 ## Corrections to the round-12/15 notes (hardware-semantics round)
 

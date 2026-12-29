@@ -284,6 +284,49 @@ def run(s, proc, max_stops):
         if pc == 0x6F30:
             ad = memread(r2 & 0xFFFFFFFF, 28)
             print(f"   arg3(desc): {words_hex(ad, 7)}")
+        # The PUMP witness (0xc890 = the ComprRun Process-call site:
+        # post-pump, PRE-quantize — the round-15w in-place write-back
+        # has not run yet): the CWBuf region, the io struct (state+0xc)
+        # and the composer counter fields. This pins the pump's
+        # caller-supplied addressing (src/dst offsets + stride).
+        if pc == 0xC890:
+            cw = memread(C + 0x10, 160)      # 40 words: band 0 + the code matrix
+            io = memread(op.WS_STATE + 0xC, 32)
+            c0 = memread(C, 16)              # byte0/bands/comp8/[C+0xc]
+            cnt = memread(C + 0x29C8, 48)    # cap(0)..budget(0x29f0): 12 words
+            print(f"   cwbuf: {words_hex(cw, 40)}")
+            print(f"   io:    {words_hex(io, 8)}")
+            b0 = c0[0] & 0xFF if c0 else -1
+            print(f"   ctrs:  byte0={b0:#x} bands={c0[1] if len(c0) > 1 else -1} "
+                  f"comp8={c0[2] if len(c0) > 2 else -1:#x} c0c={c0[3] if len(c0) > 3 else -1:#x}")
+            if cnt and len(cnt) >= 12:
+                print(f"          cap={cnt[0]:#x} N={cnt[1]:#x} pend={cnt[8]:#x} "
+                      f"cons={cnt[9]:#x} d29dc={cnt[4]:#x} d29e0={cnt[6]:#x} "
+                      f"budget={cnt[11]:#x}")
+            elif cnt:
+                print(f"          cnt={words_hex(cnt, len(cnt))}")
+            # The quantize-front state at the Process call: the workbuf
+            # pointer chain ([[C+0x2a20]]) + its head.
+            wb = memread(C + 0x2A20, 4)
+            if wb and (wb[0] & 0xFFFFFFFF):
+                ws = memread(wb[0] & 0xFFFFFFFF, 16)
+                print(f"   wb[0]@{wb[0] & 0xFFFFFFFF:#x}: {words_hex(ws, 4)}")
+            # The Process-INPUT state (the quantize-side comparison):
+            # the d21xx control block (mask @0x21e0), the FT reset
+            # words @0x22f4, the huff gate @0x2968, the N mask @0x29f8
+            # and the band-0 record (C+0x1b10, the 0xd4 stride).
+            ctl = memread(C + 0x21B0, 64)
+            rsw = memread(C + 0x22F4, 16)
+            hg = memread(C + 0x2968, 4)
+            nmk = memread(C + 0x29F8, 4)
+            rec = memread(C + 0x1B10, 0xD4)
+            print(f"   ctl21: {words_hex(ctl, 16)}")
+            print(f"   rsw22f4: {words_hex(rsw, 4)} "
+                  f"huff={hg[0] & 0xFFFFFFFF if hg else -1:#x} "
+                  f"nmask={nmk[0] & 0xFFFFFFFF if nmk else -1:#x}")
+            if rec:
+                nz = [(i, v & 0xFFFFFFFF) for i, v in enumerate(rec) if v]
+                print(f"   rec1b10 nz={nz}")
         # data region head + ENC_OUT head
         dat = memread(DATA, 16)
         enc = memread(ENC_OUT, 32)

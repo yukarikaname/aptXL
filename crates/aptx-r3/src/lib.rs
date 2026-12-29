@@ -180,8 +180,8 @@ pub use blockr3q::{BandStats, run_block_r3q};
 pub use chunksize::{chunk_size_field, chunk_size_huff};
 pub use composer::{DriveError, GriceC10DriveInputs, GriceC10DriveReport, grice_c10_drive};
 pub use compr_run::{
-    PumpCopyError, PumpCounters, is_grice_path, process_triggers, pump_copy, pump_counters,
-    pump_word_count,
+    PumpCopyError, PumpCounters, PumpPlan, is_grice_path, process_triggers, pump_copy,
+    pump_counters, pump_plan, pump_word_count,
 };
 pub use encoder::{
     CHUNK_TABLE_LEN, DATA_CAP, ENC_CAP, FrameError, FrameInputs, FrameRun, SteadyFrameEncoder,
