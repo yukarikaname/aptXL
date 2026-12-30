@@ -291,8 +291,12 @@ pub struct R3FixExec<'a, 'q> {
     /// the template window (ws+0x2030) is the vendor's source.
     pub coef: &'a [i32],
     /// The materialised sample row (≥ N words — the pump words ARE the
-    /// quantize row, round 19).
-    pub samples: &'a [i32],
+    /// quantize row, round 19). MUTABLE for the round-24 two-pass
+    /// staging: on the delta path the second pass quantises
+    /// `samples − cumsum(recons)` — the dispatch stages it in place
+    /// after the first pass (the vendor's pass-2 input, decoded
+    /// word-for-word against the Run-entry capture).
+    pub samples: &'a mut [i32],
     /// The code row staging (the vendor's ws+0x1030; ≥ N words).
     pub codes: &'a mut [i32],
     /// The recon staging (the vendor's wb+0x4f88; ≥ N words).
@@ -354,6 +358,12 @@ pub struct QuantRefs<'a> {
     pub wb_stage: &'a mut [i32; 4],
     /// workbuf+0x4f30 — the commit toggle — in/out.
     pub wb_toggle: &'a mut i32,
+    /// The round-24 pred-staging flag: the dispatch route calls C08Run
+    /// TWICE (call#1 + the process_tail's call#2), but the vendor
+    /// stages the second pass's pred exactly ONCE per Process — the
+    /// first quantize_band through the delta gate sets this and its
+    /// sibling sees it already set. The per-call re-seed clears it.
+    pub pred_staged: &'a mut bool,
     /// The op ledger (filled from index 0; `op_count` tracks the
     /// cursor across the dispatch route's double C08Run call).
     pub ops: &'a mut [QuantOp],
@@ -1024,6 +1034,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
         d22f8: _d22f8,
         wb_stage,
         wb_toggle,
+        pred_staged,
         ops,
         op_count,
         addrs,
@@ -1052,6 +1063,7 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
     let wb_src: &[i32] = wb_src;
     let wb_stage: &mut [i32; 4] = wb_stage;
     let wb_toggle: &mut i32 = wb_toggle;
+    let pred_staged: &mut bool = pred_staged;
     let ops: &mut [QuantOp] = ops;
     let op_count: &mut usize = op_count;
     let records: &[i32] = inp.records;
@@ -1122,6 +1134,38 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
             r3fix.as_mut(),
             OpLedger { ops, op_count },
         )?;
+
+        // Round 24's two-pass staging (the op point's delta path): the
+        // vendor's SECOND pass quantises `samples − pred`, where
+        // pred[k] = the cumulative sum of the FIRST pass's recons —
+        // the wsA+0x30 array, decoded word-for-word against the
+        // pass-2 Run-entry capture (pred = [0, 0x17b, 0x254, 0x407, …]
+        // = cumsum(recon1); the pass-2 input = ramp − pred exactly,
+        // h482 = 0x308000 − 0x17b = 0x307e85). The gate mirrors the
+        // phase-3 delta branch: C+0x21b8's variant bit (0x6 at the op
+        // point; the degenerate route keeps 0 / never attaches the
+        // context). The subtraction is in place — the front's coef
+        // = [0] makes the R3_FIX predictor a no-op, so the second
+        // pass's Run input IS the mutated row.
+        let d21b8 = c_mem
+            .filter(|c| c.len() > 0x21BC)
+            .map(|c| i32::from_le_bytes([c[0x21B8], c[0x21B9], c[0x21BA], c[0x21BB]]));
+        if let (Some(ctx), Some(d21b8)) = (r3fix.as_mut(), d21b8) {
+            // The once-per-Process flag: the dispatch route's SECOND
+            // C08Run call must not re-subtract the cumsum (the double
+            // subtraction was the 2×pred bug — the vendor stages the
+            // pred exactly once).
+            let gate = d21b8 & 1i32.wrapping_shl((first as u32) & 31) != 0 && !*pred_staged;
+            if gate {
+                *pred_staged = true;
+                let mut acc = 0i32;
+                for i in 0..n.max(0) as usize {
+                    let r = ctx.recons[i];
+                    ctx.samples[i] = ctx.samples[i].wrapping_sub(acc);
+                    acc = acc.wrapping_add(r);
+                }
+            }
+        }
 
         // a248-a250: after the first call, r24 = (match+1) & 0xff —
         // the second loop starts at match+1 (the round-15 sweep: the
@@ -1449,6 +1493,10 @@ pub struct QuantBufs {
     pub d22f8: [i32; 8],
     pub wb_stage: [i32; 4],
     pub wb_toggle: i32,
+    /// The round-24 pred-staging flag (once per Process — the
+    /// dispatch route's double C08Run must not double-subtract the
+    /// cumsum). The per-call re-seed clears it.
+    pub pred_staged: bool,
     /// Op ledger capacity — sized for large frames (the n=8 vendor
     /// fixtures use far fewer; caller-sized-region contract).
     pub ops: [QuantOp; 512],
@@ -1480,6 +1528,7 @@ impl QuantBufs {
             d22f8: [0; 8],
             wb_stage: [0; 4],
             wb_toggle: 0,
+            pred_staged: false,
             ops: [QuantOp::Truk {
                 ws: WsSlot::A,
                 band: 0,
@@ -1511,6 +1560,7 @@ impl QuantBufs {
             d22f8: &self.d22f8,
             wb_stage: &mut self.wb_stage,
             wb_toggle: &mut self.wb_toggle,
+            pred_staged: &mut self.pred_staged,
             ops: &mut self.ops,
             op_count: self.op_count,
             addrs: QuantAddrs {
@@ -3876,7 +3926,6 @@ mod tests {
         for (i, s) in samples.iter_mut().enumerate() {
             *s = i as i32 * RAMP;
         }
-        let samples = &samples[..N as usize];
 
         // The composer C: the operating-point fields + the sample row
         // at C+0x60 + the record triples at every variant slot.
@@ -3885,8 +3934,15 @@ mod tests {
         put32(&mut c_mem, 0x4, 1); // comp4 = bands
         put32(&mut c_mem, 0x8, 0x14); // comp8
         put32(&mut c_mem, 0xC, 0x14); // comp0xc
-        for (i, v) in samples.iter().enumerate() {
+        for (i, v) in samples[..N as usize].iter().enumerate() {
             put32(&mut c_mem, 0x60 + 4 * i, *v);
+        }
+        // The hit-1 pump row: cwbuf[20] = the row head (C+0x60), then
+        // the ramp — the capture's word layout. (Staged BEFORE the
+        // R3FixExec takes the mutable sample borrow — round 24.)
+        let mut cwbuf = [0; 560];
+        for (i, s) in samples[..N as usize].iter().enumerate() {
+            cwbuf[20 + i] = *s;
         }
         for v in 0..3i32 {
             let rec = 0x1B60 + v as usize * 0xD4; // record[variant] +0x50
@@ -3943,7 +3999,7 @@ mod tests {
             stats: &mut stats,
             order: 1,
             coef: &coef,
-            samples,
+            samples: &mut samples[..N as usize],
             codes: &mut codes,
             recons: &mut recons,
             hist: &mut hist,
@@ -3957,12 +4013,6 @@ mod tests {
         records[REC_50] = 0xF4; // the hit-1 record: one (0xf4, 8, −1) triple
         records[REC_50 + 1] = 8;
         records[REC_50 + 2] = -1;
-        let mut cwbuf = [0; 560];
-        // The hit-1 pump row: cwbuf[20] = the row head (C+0x60), then
-        // the ramp — the capture's word layout.
-        for (i, s) in samples.iter().enumerate() {
-            cwbuf[20 + i] = *s;
-        }
         let mut skip_clear = [0; 64];
         let mut w2324 = [0; 2];
         let mut folded = [0i32; 64];
@@ -4043,7 +4093,10 @@ mod tests {
                 bands: 1,
                 count: N,
                 stride: 1,
-                src: samples,
+                // run_drive = false — the drive never consumes src
+                // (round 24: the sample borrow belongs to the
+                // R3FixExec now).
+                src: &[],
                 folded: &mut folded,
                 sums: &mut sums,
                 k_bytes: &mut k_bytes,
@@ -4225,14 +4278,19 @@ mod tests {
         for (i, s) in samples.iter_mut().enumerate() {
             *s = i as i32 * RAMP;
         }
-        let samples = &samples[..N as usize];
         let mut c_mem = [0u8; 0x2A24];
         put32(&mut c_mem, 0x0, 1);
         put32(&mut c_mem, 0x4, 1);
         put32(&mut c_mem, 0x8, 0x14);
         put32(&mut c_mem, 0xC, 0x14);
-        for (i, v) in samples.iter().enumerate() {
+        for (i, v) in samples[..N as usize].iter().enumerate() {
             put32(&mut c_mem, 0x60 + 4 * i, *v);
+        }
+        // The hit-1 pump row (staged BEFORE the R3FixExec takes the
+        // mutable sample borrow — round 24).
+        let mut cwbuf = [0; 560];
+        for (i, s) in samples[..N as usize].iter().enumerate() {
+            cwbuf[20 + i] = *s;
         }
         for v in 0..3i32 {
             let rec = 0x1B60 + v as usize * 0xD4;
@@ -4272,7 +4330,7 @@ mod tests {
             stats: &mut stats,
             order: 1,
             coef: &coef,
-            samples,
+            samples: &mut samples[..N as usize],
             codes: &mut codes,
             recons: &mut recons,
             hist: &mut hist,
@@ -4285,10 +4343,6 @@ mod tests {
         records[REC_50] = 0xF4;
         records[REC_50 + 1] = 8;
         records[REC_50 + 2] = -1;
-        let mut cwbuf = [0; 560];
-        for (i, s) in samples.iter().enumerate() {
-            cwbuf[20 + i] = *s;
-        }
         let mut skip_clear = [0; 64];
         let mut w2324 = [0; 2];
         let mut folded = [0i32; 64];
@@ -4358,7 +4412,10 @@ mod tests {
                 bands: 1,
                 count: N,
                 stride: 1,
-                src: samples,
+                // run_drive = false — the drive never consumes src
+                // (round 24: the sample borrow belongs to the
+                // R3FixExec now).
+                src: &[],
                 folded: &mut folded,
                 sums: &mut sums,
                 k_bytes: &mut k_bytes,
@@ -4469,17 +4526,10 @@ mod tests {
         // pass 1's RECONSTRUCTION. Print the first recons + the implied
         // ramp−recon deltas for the comparison against the capture
         // (0x307e85, 0x60fdac, 0x917bf9, 0xc1f96d, …).
-        let recon_dump: Vec<String> = recons[..12]
+        let recon_dump: Vec<String> = recons[..52]
             .iter()
-            .map(|v| std::format!("{:08x}", *v as u32))
+            .map(|v| std::format!("{}", *v))
             .collect();
-        std::println!("recons[0..12]: {}", recon_dump.join(" "));
-        let ramp: Vec<i32> = (0..12i32).map(|i| i * 0x0030_8000).collect();
-        let deltas: Vec<String> = ramp
-            .iter()
-            .zip(recons[..12].iter())
-            .map(|(r, c)| std::format!("{:08x}", (r - c) as u32))
-            .collect();
-        std::println!("ramp-recon[0..12]: {}", deltas.join(" "));
+        std::println!("recons[0..52]: {}", recon_dump.join(", "));
     }
 }

@@ -143,8 +143,11 @@ fn run_one_frame(dq: &[i32], incr: &[i16], log: &[u32; 32]) -> (Vec<u8>, Vec<i32
     front.reset_cursor();
     front.run_frame(&ring, RING_BASE).expect("front frame");
     let mats = front.code_matrices();
-    let call1: Vec<i32> = mats.call1.iter().copied().take(16).collect();
-    let call2: Vec<i32> = mats.call2.iter().copied().take(16).collect();
+    // Round 24: the full head window (48 words) — the vendor's row
+    // (= codes2) diverges from codes1 at word 35; the pred-staged
+    // second pass must flip it there too.
+    let call1: Vec<i32> = mats.call1.iter().copied().take(48).collect();
+    let call2: Vec<i32> = mats.call2.iter().copied().take(48).collect();
 
     let gates = [0x10i32, 0];
     let strats = [1u8, 0];
@@ -205,19 +208,20 @@ fn op480_real_tables_crossval() {
     eprintln!("== op480 crossval (real B=2 tables, QEMU ramp input) ==");
     eprintln!("dq[0..3]      = {:?}", &dq[..dq.len().min(3)]);
     eprintln!("incr[0..3]    = {:?}", &incr[..incr.len().min(3)]);
-    eprintln!("code call1[0..8] = {:?}", &call1[..call1.len().min(8)]);
-    eprintln!("code call2[0..8] = {:?}", &call2[..call2.len().min(8)]);
+    eprintln!("code call1 = {:?}", &call1[..call1.len().min(48)]);
+    eprintln!("code call2 = {:?}", &call2[..call2.len().min(48)]);
     eprintln!("packet len    = {} bytes", packet.len());
     let head: String = packet.iter().take(32).map(|b| format!("{b:02x}")).collect();
     eprintln!("packet head   = {head}");
     eprintln!("vendor OUT    = 90c88100 244992a4 92244992 aaae2e49 (frame 3)");
-    // The pinned divergence: the vendor's code matrix (C+0x60, the
-    // wr2pkt capture's `cm=`) is [1 × 8] for most drives; the mirror's
-    // is the wb_src stand-in [0x11 × 8]. The payload byte-exactness is
-    // gated on the commit-block wb_src staging + the carried state
-    // seed (see the module docs).
-    eprintln!("vendor cm     = [1 x 8] (most drives) / [0xc2 x 8] (c21b4=9)");
-    eprintln!("mirror wb_dst = [0x11 x 8] (provisional wb_src stand-in)");
+    // Round 24: the code matrix IS codes2 now (the pred-staged second
+    // pass). The match against the vendor's row (= codes2) runs through
+    // word 35; the divergence at 36 traces to the vendor's pass-1
+    // INTERNAL prediction (recon1_v[35] = the LO-level recon at
+    // scale1[35] — the vendor's pass-1 residual is ~87-102M below the
+    // raw ramp there; the mirror's coef=[0] predictor is a no-op).
+    eprintln!("vendor codes2 = [0, 1x34, 0x2, -1, 0x9, ...] (row[0..48])");
+    eprintln!("match window  = words [0..36); divergence: pass-1 internal pred");
 
     // The structural contract (the byte-exact payload is the gated
     // follow-up — the wb_src staging / cross-frame carry).

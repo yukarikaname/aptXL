@@ -656,6 +656,9 @@ impl<'t> Op480Front<'t> {
         qb.op_count = 0;
         qb.wb_toggle = 0;
         qb.wb_stage = [0; 4];
+        // Round 24: the pred staging fires once per Process call (the
+        // dispatch route's double C08Run must not double-subtract).
+        qb.pred_staged = false;
     }
 
     /// One two-call frame: pump + materialise the sample row, run the
@@ -720,7 +723,7 @@ impl<'t> Op480Front<'t> {
                 stats: &mut self.stats,
                 order: 1,
                 coef: &self.coef,
-                samples: &self.samples[..plan.n],
+                samples: &mut self.samples[..plan.n],
                 codes: &mut self.codes,
                 recons: &mut self.recons,
                 hist: &mut self.hist,
@@ -797,10 +800,15 @@ impl<'t> Op480Front<'t> {
             };
             last_report = Some(compressor_process(&mut inp).map_err(FrontError::Process)?);
             if k == 0 {
-                // The first half's write-back snapshot (the product
-                // chain's drive#1 source).
+                // The first half's code-matrix snapshot (the product
+                // chain's drive#1 source). Round 24: the matrix is the
+                // SECOND pass's codes (the dispatch's codes staging —
+                // the last R3_FIX write; the vendor's cm = wsA_row
+                // [12..491] = codes2, 480/480 vs the capture). The
+                // wb_dst write-back is dead at the op point (the
+                // C08Run a40c path never runs vendor-side).
                 let n = OP_CAP as usize;
-                self.code_a[..n].copy_from_slice(&self.qb.wb_dst[..n]);
+                self.code_a[..n].copy_from_slice(&self.codes[..n]);
             }
         }
         self.ring_word += 2 * OP_RING_WORDS_PER_CALL;
@@ -832,10 +840,14 @@ impl<'t> Op480Front<'t> {
         }
     }
 
-    /// The code matrix window (`wb_dst[0..480]` — the second call's
-    /// write-back).
+    /// The code matrix window (`codes[0..480]` — the SECOND pass's
+    /// output staging, codes2). Round 24: the vendor's drives consume
+    /// the wsA row[12..491] = codes2 (the `cm = row[12..491]` law,
+    /// 480/480 vs the capture) — NOT the wb_dst write-back, which is
+    /// dead at the op point (the C08Run a40c path never runs
+    /// vendor-side; a single-Z0 run proves it).
     pub fn code_window(&self) -> &[i32] {
-        &self.qb.wb_dst[..OP_CAP as usize]
+        &self.codes[..OP_CAP as usize]
     }
 
     /// Frames run so far.
@@ -987,8 +999,23 @@ mod tests {
                     20 + i
                 );
             }
-            // The write-back ran (the provisional source pattern).
-            assert_eq!(front.code_window()[0], 0x11, "frame {frame} code");
+            // Round 24: the code matrix is the SECOND pass's codes2
+            // staging (the pred gate — C+0x21b8 = 0x6 — staged
+            // samples − cumsum(recon1) for the second pass). The
+            // wb_dst write-back is dead at the op point; the old
+            // 0x11 placeholder assertion is obsolete. codes2 values
+            // are signed decision codes (∈ {-3..3} for B=2) — never
+            // the 0x11 stand-in.
+            assert_eq!(
+                front.code_window()[0],
+                front.codes[0],
+                "frame {frame} code matrix = codes2 staging"
+            );
+            assert_ne!(
+                front.code_window()[0],
+                0x11,
+                "frame {frame} not the placeholder"
+            );
         }
         assert_eq!(front.frames(), 2);
     }

@@ -474,7 +474,7 @@ mod tests {
         let mut delta = DeltaState::default();
         let mut state = QuantState { l: 0, scale: 0 };
         let mut stats = BandStats::default();
-        let samples = [0i32; 4];
+        let mut samples = [0i32; 4];
         let coef = [0i32; 2];
         let mut codes = [0i32; 4];
         let mut recons = [0i32; 4];
@@ -494,7 +494,7 @@ mod tests {
                 stats: &mut stats,
                 order: 1,
                 coef: &coef,
-                samples: &samples,
+                samples: &mut samples,
                 codes: &mut codes,
                 recons: &mut recons,
                 hist: &mut hist,
