@@ -4436,13 +4436,14 @@ mod tests {
             fmt(&vendor_r3q_codes)
         );
         std::println!(
-            "GAP: the two-R3Q state evolution — the isolated run() is op-regime-\
-             correct (vendor_r3_op_regime_b2_matches: [0, 1×7] + the l evolution \
-             match the vendor capture), but the witness's wsA+0x1030 is the \
-             PHASE-4 second R3Q's output (the state evolved through the first \
-             R3Q's 480 samples); the vendor's second R3Q still yields [0, 1×7] — \
-             its phase-4 state handling differs from the mirror's carry-over. \
-             Point 33."
+            "GAP: the phase-4 state source — the isolated run() is op-regime-\
+             correct (vendor_r3_op_regime_b2_matches: the fresh state yields \
+             [0, 1×7] + the l evolution matches the vendor capture; the \
+             FULLY-evolved state yields [0×8]). The witness's wsA+0x1030 \
+             ([0, 1, 1, -2, -1, -1, 0, 1]) matches NEITHER — its phase-4 \
+             second R3Q state is PARTIALLY evolved / re-seeded, a \
+             run_block_r3q state-handling question distinct from the (verified \
+             correct) run() mirror. Point 33."
         );
 
         // The structural invariants (the phase-4 state reconciliation

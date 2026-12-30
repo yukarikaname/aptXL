@@ -5345,15 +5345,16 @@ framing are all witness-exact.
     the synthetic-table unit validations simply never covered it.
 
     The witness's remaining divergence is therefore NOT the
-    quantiser but the **two-R3Q state evolution**: the witness's
+    quantiser but the **phase-4 state source**: the witness's
     wsA+0x1030 (`[0, 1, 1, -2, -1, -1, 0, 1]`) is the PHASE-4 second
-    R3Q's output — its state evolved through the first R3Q's 480
-    samples — while the vendor's second R3Q still yields `[0, 1×7]`.
-    The vendor's phase-4 state handling (a re-seed, or a scale that
-    saturates differently) differs from the mirror's carry-over. That
-    is the last piece: decode the phase-4 second-R3Q state seeding
-    (the 0x89e8 call site's state argument source), and the
-    vendor-equality assertion returns.
+    R3Q's output. The decisive experiment (the same test) pins the
+    two pure scenarios: the FRESH state (244, 8) yields `[0, 1×7]`
+    (the vendor's row), and the FULLY-evolved state (480 ramp samples)
+    saturates to `[0×8]`. The witness's output matches NEITHER — its
+    phase-4 second R3Q state is PARTIALLY evolved / re-seeded, a
+    `run_block_r3q` state-handling question distinct from the
+    (verified correct) `run()` mirror. Decoding the phase-4 state
+    source (the 0x89e8 call site's state argument) is the last piece.
 
 ## Usage
 

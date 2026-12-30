@@ -735,6 +735,59 @@ mod vendor_cmp {
             assert_eq!(code, want_code, "sample {i} code");
             assert_eq!(state.l, want_l, "sample {i} l evolution");
         }
+        // The full 480-sample block: does the state evolution keep the
+        // codes at [0, 1×7], or does it diverge (the witness's phase-4
+        // second R3Q reads the post-evolution state)? The first
+        // divergence sample is the state-evolution limit.
+        let mut state2 = QuantState { l: 244, scale: 8 };
+        let mut first_div: Option<usize> = None;
+        let mut codes_seen: [i32; 8] = [0; 8];
+        for i in 0..480usize {
+            let mut res = i as i32 * ramp;
+            let c = q.run(&mut state2, &mut res);
+            if let Some(slot) = codes_seen.get_mut(i) {
+                *slot = c;
+            }
+            let want = if i == 0 { 0 } else { 1 };
+            if c != want && first_div.is_none() {
+                first_div = Some(i);
+            }
+        }
+        assert_eq!(
+            codes_seen,
+            [0, 1, 1, 1, 1, 1, 1, 1],
+            "the first 8 codes of the full block"
+        );
+        // The first-divergence sample (informational — the witness's
+        // phase-4 divergence tracks it): assert the block STARTS
+        // vendor-exact even if it later diverges.
+        assert!(
+            first_div.is_none_or(|d| d >= 8),
+            "the block starts vendor-exact (first divergence at {first_div:?})"
+        );
+
+        // The decisive experiment: the witness's phase-4 second R3Q
+        // runs the SAME ramp on the state evolved through the first
+        // R3Q's 480 samples. The evolved state (scale grown through
+        // 480 ramp samples) saturates the quantiser to ALL-ZERO codes
+        // — NOT the witness's [0, 1, 1, -2, -1, -1, 0, 1]. The
+        // witness's phase-4 output matches NEITHER the fresh-state
+        // pass ([0, 1×7]) NOR the fully-evolved-state pass
+        // ([0×8]) — so the witness's run_block_r3q phase-4 state is
+        // PARTIALLY evolved (or re-seeded), a run_block_r3q
+        // state-handling question distinct from the (verified
+        // correct) run() mirror. The phase-4 state source is the next
+        // decode (point 33).
+        let mut second = [0i32; 8];
+        for (i, slot) in second.iter_mut().enumerate() {
+            let mut res = i as i32 * ramp;
+            *slot = q.run(&mut state2, &mut res);
+        }
+        assert_eq!(
+            second,
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            "the fully-evolved state saturates to zero codes"
+        );
     }
 
     #[test]
