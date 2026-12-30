@@ -5598,6 +5598,46 @@ drive#2 source = the 0xc2 TRUK fill (pinned above), (3) the Rice
 encoder + Begain/OLA header + Wr2Pkt padding/roll (the 136-vs-274
 length gap), (4) the cross-frame carry (frame 1's `row[0] = 1`).
 
+### Round 26a — the 12-shift wires up: the packet body locks 122/136
+
+`code_matrices.call1` is now the shifted matrix (commit c9ad101).
+Against the vendor's frame-0 ENC_OUT (hit #2, 136 nonzero bytes) the
+mirror's packet differs in **seven bytes**:
+
+* header bytes 2-3 — mirror `c0 a8` vs vendor `c8 91`. (Byte 1 =
+  0x81 matches the post-encode target: e2_5's f0 OUT0 =
+  0x91c88100; hit #2's 0x23 is the post-roll value — the roll
+  rewrites byte 1 only, bytes 2-3 are stable across it.) The field
+  tracks the composer acc/bitpos state (f0/f3 share `c8 91`/`c8 90`,
+  f1/f2 share `a0 f2`) — the drive's end-state echo.
+* the Rice window [10-13] — mirror `86 cb b1 b6` vs vendor `92 49
+  25 5d`. The body's first 6 bytes (the 23 leading ones of
+  `cm = codes2[12..35]`) match; the window covers the first 0/-1
+  symbols' region; bytes [14-135] realign and match — including the
+  b6/db/6d transition, the dd run, the ef/f7 region, the 77/bb
+  region and the tail.
+
+**The two-cycle structure is confirmed.** The 0xc734 Run-entry trace
+(2 hits/frame, r31 = 0x4280/0x46a0) shows the ENC_OUT evolution:
+hit #1 = 2B (initial), hit #2 = 136B (frame-0 post-Wr2Pkt#1), and
+the FINAL state (hit #8, r31 = 0) = `00 81 c8 90` + **272 bytes** —
+byte 1 = 0x81 (the finalized WrPadding marker) and the length matches
+the mirror's two-cycle packet (273B: cycle1 [4-135] + cycle2
+[136-272], each cycle = Rice body + transition + 77/bb + dd + marker).
+So hit #2 is the INTERMEDIATE state (post-Wr2Pkt#1); the vendor's
+complete frame packet carries the mirror's "extra" cycle2 — the
+drive#2/Wr2Pkt#2 zone. The mirror's cycle2 is currently fed the RAW
+codes2 (drive#2 source) — the TRUK fill
+(`[0xc2×228, 0xffff4ae2, 0×251]`, wide-log hit #2 — NOT a pure
+0xc2×480) is the follow-up, and cycle2's bytes need a vendor capture
+past Wr2Pkt#2 (the hit-#8 final state, or a new probe point).
+
+Remaining round-26 items: (a) header bytes 2-3 (the acc/bitpos echo),
+(b) the Rice window [10-13] (the 0/-1 transition state — the
+GRiceWrite k/length rule is Z1-verified, so the delta is the stream
+pre-state or a length field), (c) cycle2's source (the TRUK fill) +
+a past-Wr2Pkt#2 vendor capture, (d) the cross-frame carry.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
