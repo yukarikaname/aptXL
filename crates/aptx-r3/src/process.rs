@@ -4402,22 +4402,32 @@ mod tests {
         // decode) is the next item; until it lands, the test pins the
         // STRUCTURE (the run completes, the head zero, non-zero codes)
         // and prints the comparison for the gap analysis.
-        let vendor_ws_b: [i32; 8] = [0, 0xc2, 0xc20, 0, 0xc20, 0, 0xc20, 0];
+        // The comparison target (the block-boundary capture, point
+        // 33): the vendor's R3Q code row is the SMALL-index line
+        // `[0, 1×7]` (wsA+0x1030 at the LPC block's entry — after
+        // the two R3_FIX blocks). The call-2-entry capture's 194/3104
+        // is the POST-writeback transform (code 1 → 194 =
+        // 0x308000>>14), not the quantiser output. wsB+0x1030 stays
+        // zero at every R3Q entry — strategy 2 never writes the code
+        // row via R3Q.
+        let vendor_r3q_codes: [i32; 8] = [0, 1, 1, 1, 1, 1, 1, 1];
         let mut got = [0i32; 8];
         got.copy_from_slice(&codes[..8]);
-        let got_s: String = got
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        let want_s: String = vendor_ws_b
-            .iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        std::println!("codes got:  [{got_s}]");
-        std::println!("codes want: [{want_s}] (vendor hit-2 wsB+0x1030)");
-        std::println!("GAP: the state-seed reconciliation is open (point 33)");
+        let fmt = |a: &[i32]| -> String {
+            a.iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        std::println!("codes got:        [{}]", fmt(&got));
+        std::println!(
+            "vendor R3Q codes: [{}] (wsA+0x1030, block-boundary)",
+            fmt(&vendor_r3q_codes)
+        );
+        std::println!(
+            "GAP: the run() scale/sign in the op regime (the mirror oscillates \
+             negative on the positive ramp; the vendor saturates to 1) — point 33"
+        );
 
         // The structural invariants (the state-seed reconciliation
         // lands the vendor-equality assertion back).

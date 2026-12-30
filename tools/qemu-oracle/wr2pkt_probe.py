@@ -308,6 +308,14 @@ def run(s, proc, max_stops):
                 head = memread(r1v, 16)
                 print(f"   r1@{r1v:#x} [r1+0x20]={bits[0] & 0xffffffff if bits else -1:#x}"
                       f" head={words_hex(head, 4)}")
+            # The ws+0x1030 code-row windows (point 33's code-row
+            # semantics): dumped at EVERY R3Q entry, the evolution
+            # across the blocks shows what each R3Q block actually
+            # wrote — block 1's codes are visible at block 2's entry.
+            for nm, addr in (("wsA", 0x3A7A0), ("wsB", 0x38010)):
+                w1030 = memread(addr + 0x1030, 32)
+                if w1030:
+                    print(f"   {nm}+0x1030: {words_hex(w1030, 8)}")
         # The quantiser Run entry (0x63d0, called from AxBlockR3Q
         # 0x804c): the state-seed reconciliation (point 33's gap) —
         # r0/r1 = the struct pointers (Run reads [r1+0] = the table

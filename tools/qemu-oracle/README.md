@@ -5273,6 +5273,68 @@ framing are all witness-exact.
     is the next decode, and the vendor-equality assertion returns
     with it.
 
+    **The code-row decode narrows (round 23, in progress)**:
+
+    - `AxBlockR3Q` stores the Run result RAW into the code row:
+      `r27 = r16 + 0x1030` (0x7f54, +4/sample at 0x7f64) and
+      `memw(r27) = r0` at 0x806c — no transform at the store. Run's
+      return is `r19 = xor(r2, r3)` (0x64ec/0x6558) — the small
+      signed index the mirror's `run()` reproduces. So the vendor's
+      Run returns SMALL codes, and the ws+0x1030 capture's 194/3104
+      is NOT the raw Run result — something between the R3Q block
+      and the call-2 entry rewrites the row (the write-back staging,
+      or a later pass).
+    - **194 = 0x308000 >> 14** — the ws+0x1030 values are the RAMP
+      shifted, i.e. recon/scaled-residual-shaped, not quantiser
+      indices. The mirror's `recons` (334M-scale) and `codes`
+      (small) both diverge from 194 — the comparison target itself
+      needs the block-boundary capture (the R3Q-entry ws+0x1030 dump
+      in flight: block 1's codes are visible at block 2's entry).
+    - **The validation gap**: `vendor_r3_b2_matches` /
+      `vendor_r3_sweep_matches` validate `run()` on SYNTHETIC tables
+      (dq = ±2^24-scale, residual 5000, scale 2^20) — the operating
+      point's regime (the real nu_dq2bit16 at dq = ±24.5M/114M, the
+      huge ramp residual, the state-derived scale) is UNVALIDATED.
+      The run() mirror may diverge there even though the unit tests
+      pass.
+    - **The block-count finding**: the R3Q-entry capture's clean
+      period-3 (0x89e8×2 + 0x854c×1 per frame) says strategy 2
+      (R3FixV2) does NOT call R3Q at the operating point — the
+      mirror's strategy-2 R3Q runs are extra and pollute the shared
+      codes staging (the mirror's final codes = strategy 2's, which
+      the vendor never produces via R3Q). The mirror's R3FixV2 needs
+      the vendor's actual strategy-2 path (delta, or no-R3Q) before
+      the codes comparison is even well-posed.
+
+    **The block-boundary capture settles the code row (round 23)**:
+    dumping wsA/wsB+0x1030 at EVERY R3Q entry (16 blocks) shows
+
+    - **the R3Q blocks write SMALL codes**: at the LPC block's entry
+      (after the two R3_FIX blocks) wsA+0x1030 = `[0, 1×7]` — the
+      mirror's code SCALE is right (small B=2 indices), and the
+      194/3104 of the call-2-entry capture is a POST-R3Q
+      transform (the write-back staging maps code 1 → 194 =
+      0x308000>>14 — a code-to-symbol mapping, not the quantiser
+      output);
+    - **wsB+0x1030 stays ZERO at every R3Q entry** — strategy 2
+      never writes the code row via R3Q (the block-count finding,
+      confirmed from the other side);
+    - **the residual divergence is the run() scale/sign in the op
+      regime**: the vendor saturates to `[0, 1×7]` (all-positive,
+      code 1) where the mirror oscillates `[0, 1, 1, -2, -1, -1,
+      0, 1]` (negative codes on a positive ramp — the sign handling
+      or the state-derived scale diverges). The unit validations
+      (synthetic tables, residual 5000, fixed scale 2^20) never
+      covered this regime.
+
+    The reconciliation path is now concrete: (1) the mirror's
+    R3FixV2 skips the R3Q runs (match the vendor's strategy-2
+    path); (2) the codes comparison targets the R3Q row `[0, 1×7]`
+    (not the post-writeback 194); (3) the run() scale/sign in the
+    real-table + large-residual regime is the last divergence to
+    close (a vendor Run-output capture at the op regime, or the
+    state-evolution decode).
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
