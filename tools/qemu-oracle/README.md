@@ -5388,6 +5388,33 @@ framing are all witness-exact.
     version 71, rejected by the build-tools d8; the script now uses
     `$JAVA_HOME/bin/javac --release 11`).
 
+    **The product front aligns to the verified op point (round 24)**:
+    `Op480Front::new` still carried the FIRST witness run's stale
+    assumptions — `R3Quantizer::new(tables, 9)` (B=9) and `C+0x21b8 = 0`
+    (the clear path) — while the witness (point 33) had settled on the
+    uniform **B=2** width (the Run-entry capture: `[r1+0x20] = 2` on
+    every R3Q block) and the **delta path** (`0x21b8 = 0x6`, the
+    phase-3 first R3Q never fires). The front now matches the witness
+    (B=2 + `0x21b8 = 0x6`); the structural chain tests stay green.
+
+    **The cross-validation harness localises the payload gap (round
+    24)**: `aptx-pwcodec/tests/op480_crossval.rs` drives the full
+    product chain (front → packetizer) over the QEMU oracle's exact
+    input shape — the ring `word[j] = j·0x6100` whose stride-2 `<<6`
+    pump lands the witness's `i·0x308000` sample row — with the
+    extracted real B=2 tables. It proves the tables flow end to end
+    (the front builds the B=2 quantiser; the chain emits a
+    non-degenerate, marker-terminated, deterministic packet) AND pins
+    the remaining divergence: the code-matrix head is `[0x11 × 8]` —
+    the front's PROVISIONAL `wb_src` pattern — not the quantiser's
+    codes. The write-back (`wb_dst[dst] = wb_src[i]`, process.rs
+    a40c-a440) copies the **workbuf source**, and the vendor stages
+    that source through the commit-block flow (the cwbuf-head pairs)
+    — the mirror's `wb_src` is still the caller-provided stand-in. So
+    the packet PAYLOAD byte-exactness is gated on the commit-block
+    `wb_src` staging (the cwbuf-head-pair capture), distinct from the
+    (now-aligned) quantiser width/path.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

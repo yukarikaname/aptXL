@@ -545,7 +545,13 @@ impl<'t> Op480Front<'t> {
             put32(&mut c_mem, rec + 4, 8);
             put32(&mut c_mem, rec + 8, -1);
         }
-        put32(&mut c_mem, 0x21B8, 0);
+        // The op point takes the DELTA path (point 33's phase-4
+        // resolution): C+0x21b8 bits 1,2 SET so strategies 1/2 skip the
+        // phase-3 first R3Q (the block-count capture shows r31=0x89e8
+        // ×2 + 0x854c ×1 per frame and NEVER 0x8868). The earlier 0
+        // (the clear path) was the first witness run's assumption; the
+        // witness (process.rs) corrected it to 0x6 and the front follows.
+        put32(&mut c_mem, 0x21B8, 0x6);
         put32(&mut c_mem, 0x21C4, 0);
         put32(&mut c_mem, 0x21C8, 0);
         put32(&mut c_mem, 0x21E0, 0xE);
@@ -582,7 +588,14 @@ impl<'t> Op480Front<'t> {
             reset_bytes: [0; 4],
             w2324: [0; 2],
             skip_clear: [0; 64],
-            quant: R3Quantizer::new(tables, 9)?,
+            // The operating point's quantiser is uniformly B=2 (the
+            // Run-entry capture: [r1+0x20] = 2 on EVERY R3Q block, all
+            // frames, both call sites) — NOT the B=9 the first witness
+            // run assumed. The caller injects the B=2 tables
+            // (nu_dq2bit16 / nu_q2incr16 + the shared nu_logTable); the
+            // witness (process.rs) validates this width against the
+            // vendor.
+            quant: R3Quantizer::new(tables, 2)?,
             delta: DeltaState::default(),
             state: QuantState { l: 0, scale: 0 },
             stats: BandStats::default(),
