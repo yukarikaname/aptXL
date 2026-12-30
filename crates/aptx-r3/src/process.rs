@@ -4216,7 +4216,11 @@ mod tests {
             buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
         }
         const N: i32 = 0x1e0;
-        const RAMP: i32 = 0x3080_0000 >> 6 << 6;
+        // The vendor ramp stride (the Run-entry capture: r3[0] walks
+        // 0, 0x308000, 0x610000, ... — stride 0x308000). The earlier
+        // `0x3080_0000 >> 6 << 6` evaluated to 0x30800000 — 256× too
+        // large (a nibble transposition); the corrected value.
+        const RAMP: i32 = 0x0030_8000;
         let mut samples = [0i32; 512];
         for (i, s) in samples.iter_mut().enumerate() {
             *s = i as i32 * RAMP;
@@ -4236,7 +4240,13 @@ mod tests {
             put32(&mut c_mem, rec + 4, 8);
             put32(&mut c_mem, rec + 8, -1);
         }
-        put32(&mut c_mem, 0x21B8, 0);
+        // The vendor op point takes the DELTA path (the block-count
+        // capture: only the phase-4 second R3Q fires — r31=0x89e8 ×2,
+        // the phase-3 first-R3Q site 0x8864/r31=0x8868 NEVER appears):
+        // C+0x21b8 bits 1,2 SET → strategies 1/2 skip the first R3Q,
+        // and the phase-4 second R3Q runs on the FRESH phase-0a state
+        // (244, 8) → the [0, 1×7] code row.
+        put32(&mut c_mem, 0x21B8, 0x6);
         put32(&mut c_mem, 0x21C4, 0);
         put32(&mut c_mem, 0x21C8, 0);
         put32(&mut c_mem, 0x21E0, 0xE);
@@ -4435,23 +4445,13 @@ mod tests {
             "vendor R3Q codes: [{}] (wsA+0x1030, block-boundary)",
             fmt(&vendor_r3q_codes)
         );
-        std::println!(
-            "GAP: the phase-4 state source — the isolated run() is op-regime-\
-             correct (vendor_r3_op_regime_b2_matches: the fresh state yields \
-             [0, 1×7] + the l evolution matches the vendor capture; the \
-             FULLY-evolved state yields [0×8]). The witness's wsA+0x1030 \
-             ([0, 1, 1, -2, -1, -1, 0, 1]) matches NEITHER — its phase-4 \
-             second R3Q state is PARTIALLY evolved / re-seeded, a \
-             run_block_r3q state-handling question distinct from the (verified \
-             correct) run() mirror. Point 33."
-        );
-
-        // The structural invariants (the phase-4 state reconciliation
-        // lands the vendor-equality assertion back).
-        assert_eq!(got[0], 0, "the code-row head is zero");
-        assert!(
-            got[1..].iter().any(|&v| v != 0),
-            "the R3Q produced non-zero codes on the ramp"
+        // The vendor-equality assertion — RESTORED (point 33 resolved):
+        // the delta path (C+0x21b8 bits 1,2) + the corrected ramp
+        // (0x308000) + the fresh phase-0a state reproduce the vendor's
+        // [0, 1×7] code row exactly.
+        assert_eq!(
+            got, vendor_r3q_codes,
+            "the strategy-1 code row matches the vendor capture"
         );
     }
 }

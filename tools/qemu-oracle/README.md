@@ -5356,6 +5356,38 @@ framing are all witness-exact.
     (verified correct) `run()` mirror. Decoding the phase-4 state
     source (the 0x89e8 call site's state argument) is the last piece.
 
+    **PHASE-4 RESOLVED — the delta path + two witness bugs (round
+    23, the byte-exact code row)**. The resolution was twofold:
+
+    - **The op point takes the DELTA path**: the four `AxBlockR3Q`
+      call sites are 0x8404/0x8544 (LPC), 0x8864 (the phase-3 FIRST
+      R3Q) and 0x89e0 (the phase-4 second R3Q). The block-count
+      capture shows r31=0x89e8 ×2 + 0x854c ×1 per frame and **never
+      r31=0x8868** — the phase-3 first R3Q NEVER fires. The op point's
+      C+0x21b8 bits 1,2 are SET → strategies 1/2 take the delta path
+      (skip the first R3Q), and the phase-4 second R3Q runs on the
+      FRESH phase-0a state (244, 8) → `[0, 1×7]`.
+    - **Two witness bugs**: (1) the ramp constant `0x3080_0000 >> 6
+      << 6` evaluated to **0x30800000 — 256× too large** (a nibble
+      transposition of the vendor's 0x308000 stride); (2) the witness
+      set C+0x21b8=0 (the clear path), exercising the wrong branch.
+
+    With the corrected ramp (0x308000) + the delta path (0x21b8=0x6),
+    `steady_op480_witness_real_tables` reproduces the vendor's
+    `[0, 1×7]` code row **byte-exact** — the vendor-equality assertion
+    is RESTORED. The earlier "matches neither pure scenario" reading
+    was an artifact of the 256× ramp + the clear path.
+
+    **The device self-test passes (the Android milestone)**: on the
+    real Pixel 7 Pro (cheetah), `selftest-device.sh` → `SELFTEST_PASS`
+    — the degenerate 16-byte vendor packet (`00810004…9280`,
+    byte-exact) AND the op480 real-frame path (`caps=0x7`, the
+    session480 surface, an 848-byte multi-band packet). The script
+    fixes along the way: the `op480ok` boolean/int type error, and
+    the javac selection (the PATH javac was JDK 27 → class major
+    version 71, rejected by the build-tools d8; the script now uses
+    `$JAVA_HOME/bin/javac --release 11`).
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

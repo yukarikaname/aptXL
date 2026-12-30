@@ -29,7 +29,11 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 # 1. Compile the self-test (pure Java — no android.jar needed).
-javac -d "$WORK/classes" "$REPO/android/selftest/io/github/yukarikaname/aptxforge/EncoderBridge.java"
+# Use JAVA_HOME's javac (NOT the PATH javac — a JDK 27 on PATH emits
+# class-file major version 71, which the build-tools d8 rejects);
+# --release 11 keeps the bytecode at major version 55 for every d8.
+JAVAC="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
+"$JAVAC" --release 11 -d "$WORK/classes" "$REPO/android/selftest/io/github/yukarikaname/aptxforge/EncoderBridge.java"
 
 # 2. Dex it (d8 from the build-tools).
 BT=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* 2>/dev/null | tail -1)

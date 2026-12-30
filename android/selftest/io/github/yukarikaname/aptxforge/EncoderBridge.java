@@ -88,7 +88,7 @@ public class EncoderBridge {
         // vendor alignment lands with the nu_dq table extraction.
         long h3 = session480New();
         System.out.println("session480: " + (h3 != 0));
-        int op480ok = 0;
+        boolean op480ok = false;
         if (h3 != 0) {
             // The partial staging first (1000 of 1920 → no bytes).
             short[] pcm480 = new short[1920];
@@ -120,7 +120,7 @@ public class EncoderBridge {
                 && sb.toString().equals("00810004208049249200041009249280")
                 && n1 == 0 && n2 == 1 && sb2.toString()
                         .equals("00810004208049249200041009249280")
-                && op480ok == 1;
+                && op480ok;
         System.out.println(ok ? "SELFTEST_PASS" : "SELFTEST_FAIL");
     }
 }
