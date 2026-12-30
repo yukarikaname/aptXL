@@ -5226,6 +5226,41 @@ framing are all witness-exact.
     the R3Q call, or the deeper static decode of the ctx hand-off) —
     is the next item; the vendor-equality assertion returns with it.
 
+    **The Run-entry capture — bits=2, per-sample, and the
+    strategy-split hypothesis (round 23)**. The 0x63d0
+    (`AxR3Quantizer_Run` entry, called from AxBlockR3Q's 0x804c —
+    r31=0x805c confirms the R3Q path) capture under the COMP=480
+    stack lands 16 entries, ALL with **r2 = 2** — the vendor's f0
+    strategy-1 quantiser runs at bit width 2, not the 9 the mirror
+    witness assumed. The full context decodes self-consistently at
+    B=2:
+
+    - the ctx struct (r1 = 0x2fdd8): `[0xdfc8, 0xdb90, -25, 0x16ff,
+      0, 0, 3, 2]` — the **nu_dq2bit16 / nu_q2incr16 pointers**,
+      **ctx8 = -25 = 2-27** and **max_l = 0x16ff = (23<<8)-1 =
+      ((25-2)<<8)-1** — every field lands on the B=2 derivation;
+    - **Run is per-SAMPLE**: the working struct (r3 = 0x2fd84) carries
+      the current residual at [0] — the 16 hits walk the ramp
+      (0, 0x308000, 0x610000, ... = ramp[0..15]) — and [6] = 0x1e0
+      (N);
+    - the state struct (r0 = 0x3a708) seeds `[0xf4, 8, -25]` — the
+      record triple's f0/f1 PLUS ctx8 — and the L integrator evolves
+      per sample (244 → 210 → 345 → 479 → 613 → ...). The mirror's
+      record-triple seed is RIGHT; the bit width is WRONG.
+
+    **The strategy-split hypothesis**: the vendor's wsB+0x1030 codes
+    (strategy 2's output) include 0xc2 = 194 — a valid **B=9** dq
+    index (0..256) — while a B=2 quantiser (3-entry dq) cannot
+    produce 194. So strategy 1 likely runs B=2 and strategy 2 B=9
+    (the per-strategy width comes from the band/strategy context).
+    The stop budget (16) exhausted inside strategy 1's per-sample
+    loop, so strategy 2's entries are uncaptured — the follow-up
+    capture (more stops or a skip) confirms the per-strategy width.
+    The mirror reconciliation: per-strategy `R3Quantizer` builds
+    (B=2 for the variant-1 pass, B=9 for the variant-2 pass —
+    pending the confirmation), and the vendor-equality assertion
+    returns with it.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

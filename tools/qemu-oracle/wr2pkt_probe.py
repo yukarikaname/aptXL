@@ -302,11 +302,15 @@ def run(s, proc, max_stops):
             r2v = (w[2] if len(w) > 2 else 0) & 0xFFFFFFFF
             r3v = (w[3] if len(w) > 3 else 0) & 0xFFFFFFFF
             print(f"            r2={r2v:#x} r3={r3v:#x}")
+            # The window widened to 0x2f000 — the table struct (r1)
+            # and the ctx (r3) landed at 0x2fdd8/0x2fd84 in the first
+            # capture, just below the old 0x30000 floor.
             for nm, base in (("r0", r0 & 0xFFFFFFFF), ("r1", r1 & 0xFFFFFFFF),
                              ("r3", r3v)):
-                if 0x30000 <= base < 0x62000:
+                if 0x2F000 <= base < 0x62000:
                     win = memread(base, 32)
-                    print(f"   {nm}@{base:#x}: {words_hex(win, 8)}")
+                    if win:
+                        print(f"   {nm}@{base:#x}: {words_hex(win, 8)}")
         # The quantiser table pointer slots (point 33): the Setup
         # jump-table's pc-relative pointer table (0x66dc/0x66e4 read
         # [0x101b4]/[0x101b8] for bits<=9, [0x101bc]/[0x101c0] for
@@ -315,13 +319,14 @@ def run(s, proc, max_stops):
         # follow them (the first 8 words of each target identify the
         # dq/incr/log arrays).
         slots = memread(0x101B4, 16)
-        if slots:
+        if slots and len(slots) >= 16:
             print(f"   tblslots: {words_hex(slots, 4)}")
             for k, nm in ((0, "t0"), (4, "t1"), (8, "t2"), (12, "t3")):
                 p = slots[k] & 0xFFFFFFFF
                 if p:
                     tw = memread(p, 32)
-                    print(f"   {nm}@{p:#x}: {words_hex(tw, 8)}")
+                    if tw:
+                        print(f"   {nm}@{p:#x}: {words_hex(tw, 8)}")
         # The CMFB analysis capture (0x5f60 = CmfbPRPDAnalysisFilter8Bands
         # entry, round-20 point 21): r0 = the analysis state, r1/r2 = the
         # per-input descriptor structs (fields +0/+4/+8/+0x18 per the
