@@ -221,6 +221,11 @@ fn op480_real_tables_crossval() {
     eprintln!("packet len    = {} bytes", packet.len());
     let head: String = packet.iter().take(32).map(|b| format!("{b:02x}")).collect();
     eprintln!("packet head   = {head}");
+    // Round 26: the FULL packet (the vendor's frame-0 payload = 136
+    // bytes — .scratch/f0_encout_wide.log hit #2 — the length gap is
+    // the drive-source/padding frontier).
+    let full: String = packet.iter().map(|b| format!("{b:02x}")).collect();
+    eprintln!("packet full   = {full}");
     eprintln!("vendor OUT    = 90c88100 244992a4 92244992 aaae2e49 (frame 3)");
 
     // Round 25: the integrator staging (the decoded pred feedback
@@ -277,14 +282,11 @@ fn op480_real_tables_crossval() {
                 })
                 .unwrap_or_default();
             if vcm.len() == 480 {
-                let smism: Vec<usize> = (0..480)
-                    .filter(|&j| {
-                        let expect = if j + 12 < 480 { call2[j + 12] } else { 0 };
-                        vcm[j] != expect
-                    })
-                    .collect();
+                // Round 26: call1 IS the shifted matrix now — the
+                // vendor's cm compares against it directly.
+                let smism: Vec<usize> = (0..480).filter(|&j| vcm[j] != call1[j]).collect();
                 eprintln!(
-                    "FULL-CM  cm vs codes2[12..]++0: {} mismatches{}",
+                    "FULL-CM  cm vs drive#1 source (shifted): {} mismatches{}",
                     smism.len(),
                     if smism.is_empty() {
                         " (480/480)".to_string()

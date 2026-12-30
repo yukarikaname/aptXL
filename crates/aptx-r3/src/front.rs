@@ -509,6 +509,11 @@ pub struct Op480Front<'t> {
     /// both halves to the packetizer; `wb_dst` is overwritten per
     /// call).
     code_a: [i32; 512],
+    /// Round 26: the drive#1 source = the SHIFTED code matrix — the
+    /// vendor's cm law (`cm[j] = codes2[j+12]` for j+12 < 480, else 0;
+    /// 480/480 vs the capture). `code_a` stays the RAW codes2 (the row
+    /// semantics — the FULL-ROW comparison target).
+    cm_shifted: [i32; 512],
     // --- the drive scratch (`run_drive = false`) ---
     folded: [i32; 64],
     sums: [u64; 64],
@@ -602,6 +607,7 @@ impl<'t> Op480Front<'t> {
             coef: [0; 1],
             samples: [0; 512],
             codes: [0; 512],
+            cm_shifted: [0; 512],
             recons: [0; 512],
             hist: [0; 512],
             wb_src_pat,
@@ -809,6 +815,12 @@ impl<'t> Op480Front<'t> {
                 // C08Run a40c path never runs vendor-side).
                 let n = OP_CAP as usize;
                 self.code_a[..n].copy_from_slice(&self.codes[..n]);
+                // Round 26: the drive#1 source = the SHIFTED matrix —
+                // the vendor's cm law (cm[j] = codes2[j+12], else 0;
+                // 480/480 vs the capture's drive line).
+                for j in 0..n {
+                    self.cm_shifted[j] = if j + 12 < n { self.code_a[j + 12] } else { 0 };
+                }
             }
         }
         self.ring_word += 2 * OP_RING_WORDS_PER_CALL;
@@ -832,10 +844,13 @@ impl<'t> Op480Front<'t> {
     }
 
     /// The frame's two code-matrix halves (the packetizer's drive
-    /// sources — call1's snapshot + the live write-back window).
+    /// sources). Round 26: call1 = the SHIFTED matrix (the vendor's
+    /// drive#1 consumes the cm = `codes2[12..]++0` — the 12-shift law,
+    /// 480/480 vs the capture); call2 = the raw codes2 window (the
+    /// drive#2 source — the TRUK fill is the round-26 follow-up).
     pub fn code_matrices(&self) -> Op480CodeMatrices<'_> {
         Op480CodeMatrices {
-            call1: &self.code_a[..OP_CAP as usize],
+            call1: &self.cm_shifted[..OP_CAP as usize],
             call2: self.code_window(),
         }
     }
