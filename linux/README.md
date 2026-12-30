@@ -97,10 +97,34 @@ PipeWire 1.6.12 user services):
 - the old process's shutdown SEGV coincided with the .so file
   replacement (the timestamp match) — the new process loads clean.
 
-Remaining on the Linux side: the op-route Begain/Wr2Pkt parameter
-capture (the cross-frame carry — the per-frame park is provisional),
-the real table extraction (the byte-exact alignment), and the audible
-verification (hardware-blocked: no Adaptive headset).
+**Update (later 2026-12-30)** — the byte-exact code row landed and the
+deployment refreshed:
+
+- **phase-4 resolved**: the op point takes the DELTA path (C+0x21b8
+  bits 1,2 — the phase-3 first R3Q never fires; the block-count
+  capture shows r31=0x89e8 ×2 + 0x854c ×1, never 0x8868). The
+  phase-4 second R3Q runs on the fresh phase-0a state → the
+  `steady_op480_witness_real_tables` code row `[0, 1×7]` is
+  **byte-exact vs the vendor** (the equality assertion restored). Two
+  witness bugs fixed en route (the ramp constant was 256× too large;
+  the clear-path assumption).
+- **the real tables are extracted** (`.scratch/tables/`, gitignored —
+  `tools/extract_tables/`): `nu_dq{2..9}bit16` (i32-pair view),
+  `nu_q{2..9}incr16`, `nu_logTable` — the B=2 set drives the witness.
+- **itx redeployed** with the latest product code (the packetize
+  park-carry / gate=1 / c29fc refinements): the release build, the
+  user-spa install, the WirePlumber reload — the process (stable) maps
+  the fresh `libspa-codec-bluez5-aptx.so` with all exports.
+- **Android: the device self-test PASSES** on the real Pixel 7 Pro
+  (cheetah) — `SELFTEST_PASS`, caps=0x7, the degenerate 16-byte vendor
+  packet (byte-exact) AND the op480 real-frame path (an 850-byte
+  multi-band packet).
+
+Remaining: the packet PAYLOAD byte-exactness (the commit-block wb_src
+staging — the cwbuf-head pairs; a deep-RE item distinct from the
+code row), the audible verification (hardware-blocked: no Adaptive
+headset), and the cross-frame carry capture (the per-frame park is
+provisional).
 
 ## Why not wrap the vendor `.so` directly on Linux
 
