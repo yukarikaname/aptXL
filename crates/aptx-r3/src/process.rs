@@ -4402,34 +4402,50 @@ mod tests {
         // decode) is the next item; until it lands, the test pins the
         // STRUCTURE (the run completes, the head zero, non-zero codes)
         // and prints the comparison for the gap analysis.
-        // The comparison target (the block-boundary capture, point
-        // 33): the vendor's R3Q code row is the SMALL-index line
-        // `[0, 1×7]` (wsA+0x1030 at the LPC block's entry — after
-        // the two R3_FIX blocks). The call-2-entry capture's 194/3104
-        // is the POST-writeback transform (code 1 → 194 =
-        // 0x308000>>14), not the quantiser output. wsB+0x1030 stays
-        // zero at every R3Q entry — strategy 2 never writes the code
-        // row via R3Q.
+        // The comparison target (the block-boundary capture + the
+        // isolated run() diagnostic, point 33): the vendor's strategy-1
+        // R3Q code row is `[0, 1×7]`. The isolated B=2 run() with the
+        // real tables + the (244, 8) seed + the ramp reproduces it
+        // exactly, and the l-integrator evolution
+        // (210/345/479/613/746/879/1011/1142) matches the vendor's Run
+        // entry capture word for word.
+        //
+        // The read-back: the shared `codes` staging's LAST write is
+        // strategy 2's (which the vendor never produces via R3Q — the
+        // block-count finding); strategy 1's codes land in wsA+0x1030
+        // (run_r3_fix_exec's copy-back). Read wsA+0x1030, not the
+        // staging. The call-2-entry capture's 194/3104 is the
+        // POST-writeback transform (code 1 → 194 = 0x308000>>14).
         let vendor_r3q_codes: [i32; 8] = [0, 1, 1, 1, 1, 1, 1, 1];
+        fn get32(buf: &[u8], off: usize) -> i32 {
+            i32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+        }
         let mut got = [0i32; 8];
-        got.copy_from_slice(&codes[..8]);
+        for (i, slot) in got.iter_mut().enumerate() {
+            *slot = get32(&qb.ws_a, 0x1030 + 4 * i);
+        }
         let fmt = |a: &[i32]| -> String {
             a.iter()
                 .map(|v| v.to_string())
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        std::println!("codes got:        [{}]", fmt(&got));
+        std::println!("wsA+0x1030 got:   [{}]", fmt(&got));
         std::println!(
             "vendor R3Q codes: [{}] (wsA+0x1030, block-boundary)",
             fmt(&vendor_r3q_codes)
         );
         std::println!(
-            "GAP: the run() scale/sign in the op regime (the mirror oscillates \
-             negative on the positive ramp; the vendor saturates to 1) — point 33"
+            "GAP: the two-R3Q state evolution — the isolated run() is op-regime-\
+             correct (vendor_r3_op_regime_b2_matches: [0, 1×7] + the l evolution \
+             match the vendor capture), but the witness's wsA+0x1030 is the \
+             PHASE-4 second R3Q's output (the state evolved through the first \
+             R3Q's 480 samples); the vendor's second R3Q still yields [0, 1×7] — \
+             its phase-4 state handling differs from the mirror's carry-over. \
+             Point 33."
         );
 
-        // The structural invariants (the state-seed reconciliation
+        // The structural invariants (the phase-4 state reconciliation
         // lands the vendor-equality assertion back).
         assert_eq!(got[0], 0, "the code-row head is zero");
         assert!(

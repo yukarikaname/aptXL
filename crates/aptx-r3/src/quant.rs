@@ -699,6 +699,44 @@ mod tests {
 #[cfg(test)]
 mod vendor_cmp {
     use super::*;
+
+    /// The op-regime validation (point 33): the B=2 REAL tables
+    /// (nu_dq2bit16 / nu_q2incr16) + the ramp residual + the state
+    /// seed (244, 8) — the exact operating point's quantiser regime
+    /// the synthetic-table unit validations never covered. The codes
+    /// `[0, 1×7]` and the l-integrator evolution
+    /// (210/345/479/613/746/879/1011/1142) match the vendor's Run
+    /// entry capture (`.scratch/op480_run_entry2.log`) word for word —
+    /// the run() mirror is CORRECT in the op regime.
+    #[test]
+    fn vendor_r3_op_regime_b2_matches() {
+        let dq = [-24842240i32, 24842240, 113991936];
+        let incr = [0i16, -33, 136];
+        let log = [1u32 << 22; 32];
+        let q = R3Quantizer::new(
+            QuantTables {
+                dq: &dq,
+                incr: &incr,
+                log_table: &log,
+            },
+            2,
+        )
+        .unwrap();
+        let mut state = QuantState { l: 244, scale: 8 };
+        let ramp: i32 = 0x308000;
+        // The vendor's Run-entry capture: the l evolution per sample.
+        let vendor_l: [i32; 8] = [210, 345, 479, 613, 746, 879, 1011, 1142];
+        for (i, &want_l) in vendor_l.iter().enumerate() {
+            let mut residual = i as i32 * ramp;
+            let code = q.run(&mut state, &mut residual);
+            // The codes: the head 0, then the saturated 1 (the
+            // vendor's wsA+0x1030 R3Q row [0, 1×7]).
+            let want_code = if i == 0 { 0 } else { 1 };
+            assert_eq!(code, want_code, "sample {i} code");
+            assert_eq!(state.l, want_l, "sample {i} l evolution");
+        }
+    }
+
     #[test]
     fn vendor_r3_b2_matches() {
         // Exact inputs used by the qemu vendor harness (B=2).

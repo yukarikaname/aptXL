@@ -5335,6 +5335,26 @@ framing are all witness-exact.
     close (a vendor Run-output capture at the op regime, or the
     state-evolution decode).
 
+    **The isolated run() validation CLOSES the quantiser question
+    (round 23)**: `vendor_r3_op_regime_b2_matches` runs the mirror's
+    `run()` on the B=2 REAL tables + the ramp residual + the (244, 8)
+    seed — the exact operating-point regime — and reproduces the
+    vendor's `[0, 1×7]` codes AND the l-integrator evolution
+    (210/345/479/613/746/879/1011/1142) word for word against the Run
+    entry capture. **The run() mirror is CORRECT in the op regime** —
+    the synthetic-table unit validations simply never covered it.
+
+    The witness's remaining divergence is therefore NOT the
+    quantiser but the **two-R3Q state evolution**: the witness's
+    wsA+0x1030 (`[0, 1, 1, -2, -1, -1, 0, 1]`) is the PHASE-4 second
+    R3Q's output — its state evolved through the first R3Q's 480
+    samples — while the vendor's second R3Q still yields `[0, 1×7]`.
+    The vendor's phase-4 state handling (a re-seed, or a scale that
+    saturates differently) differs from the mirror's carry-over. That
+    is the last piece: decode the phase-4 second-R3Q state seeding
+    (the 0x89e8 call site's state argument source), and the
+    vendor-equality assertion returns.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
