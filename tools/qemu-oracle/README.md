@@ -5567,6 +5567,37 @@ capture. The remaining frontier is the packet side: the drive/WBA
 consumption of the shifted cm, the 0xc2 TRUK fill on the second
 Wr2Pkt, the Rice encoding and the cross-frame carry.
 
+### Round 25b — the packet-side ground truth (captured, not decoded)
+
+The `C4_ENC_LEN` knob (wr2pkt_probe) widens the ENC_OUT head capture
+to the full payload; the Run entry (0xc734) fires BEFORE the frame's
+Process, so each hit's head is the PREVIOUS frame's post-finalize
+ENC_OUT. Frame 0 (hit #2, `.scratch/f0_encout_wide.log`): **136
+nonzero bytes** — `00 23 c8 91` header, the Rice body (`92 49 24`
+family = the codes2 stream), then a `b6 db 6d b7 dd dd dd dd / ef ba
+fa ef … / 77 77 … / bb bb …` transition region. The e2_5 frame-3 OUT
+(160 bytes) shows the same structure with TWO Rice bodies — the
+round-15z "payload appears twice with a 1-byte shift" roll (the
+second copy = the current frame's payload; frame 0 has no previous
+frame → single copy). The mirror's frame-0 packet is 274 bytes —
+~2× the vendor's 136 — the drive sources diverge structurally: the
+mirror feeds the UNSHIFTED codes2 to both drives, while the vendor's
+drive#1 consumes the shifted cm (`codes2[12..]++0`, 480/480 verified)
+and drive#2 consumes the TRUK fill.
+
+The TRUK fill is now pinned (wide-log hit #2 = the frame-0 C08Run
+call#2 return): after call#2, `cm = 0xc2 × 480` and the row becomes
+`[0, 0xc2 × 479]` — the process_tail call is the TRUK strategy's
+fill, NOT an R3 re-run. Frame 1's call#1 row starts `row[0] = 1`
+(vs frame 0's 0) — the cross-frame carry / per-frame seed difference
+shows up there.
+
+Round 26's packet-side decode list: (1) the drive#1 source = the
+shifted cm (law verified — wire it through `code_matrices`), (2) the
+drive#2 source = the 0xc2 TRUK fill (pinned above), (3) the Rice
+encoder + Begain/OLA header + Wr2Pkt padding/roll (the 136-vs-274
+length gap), (4) the cross-frame carry (frame 1's `row[0] = 1`).
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

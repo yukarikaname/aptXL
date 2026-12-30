@@ -550,11 +550,15 @@ def run(s, proc, max_stops, bps=None):
             if rec:
                 nz = [(i, v & 0xFFFFFFFF) for i, v in enumerate(rec) if v]
                 print(f"   rec1b10 nz={nz}")
-        # data region head + ENC_OUT head
+        # data region head + ENC_OUT head (C4_ENC_LEN: the round-25
+        # packet ground truth — the full frame payload width; the
+        # Run entry is BEFORE the frame's Process, so the head is the
+        # previous frame's post-finalize ENC_OUT).
         dat = memread(DATA, 16)
-        enc = memread(ENC_OUT, 32)
+        enc_len = int(os.environ.get("C4_ENC_LEN", "32"), 0)
+        enc = memread(ENC_OUT, enc_len)
         print(f"   data: {words_hex(dat, 4)}")
-        print(f"   enc : {words_hex(enc, 8)}")
+        print(f"   enc : {words_hex(enc, max(8, enc_len // 4))}")
         # The GRice_C10 drive inputs (meaningful at the 0xb390 hits —
         # the round-18 re-capture on the 294-flip image): the code
         # matrix at C+0x60, the pred fields, the gw symbol window, the
