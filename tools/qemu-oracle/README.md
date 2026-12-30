@@ -5435,6 +5435,56 @@ framing are all witness-exact.
     witness's `[0, 1×7]` is on the fresh `(244, 8)` record seed. Both
     are QEMU-capture RE items (the oracle runs on itx).
 
+    **Round 24 cont. — the two-pass quantize structure + the pred
+    array (the payload mechanism, mostly decoded)**. The capture round
+    (local QEMU, the `wr2pkt_probe` multi-breakpoint form — note the
+    loop-tail skip-dance must run on EVERY hit or the guest re-stops
+    at the same entry):
+
+    - **The C08Run commit block (a2a0) AND the code write-back
+      (a40c-a440) are BOTH DEAD at the op point** — a single-Z0 run
+      at 0xa410 completes with no stop (the multi-Z0 form is
+      unreliable: the prologue landmarks never fired in a 5-Z0 run
+      whose flow provably passed them). The mirror's a40c-style
+      `wb_src → wb_dst` write-back never executes vendor-side; the
+      `[0x11 × 8]` code-matrix head was the mirror's own
+      mis-attribution.
+    - **The code-matrix law**: the drives consume `C+0x60` =
+      `wsA+0x1030` row **[12..491]** — 480/480 words, zero
+      mismatches, every capture (`.scratch/op480_wide.log`). The row
+      = [12-word prefix][480 code words][20 zero padding]; the row
+      tail alternates `[0, -1]` (signed codes — `run()` returns
+      `(idx+adj) ^ sign_mask`, so -1 is a legal code).
+    - **The quantiser runs TWO passes per frame**: pass 1 (state
+      struct 0x3a708, input = the EXACT ramp `i·0x308000`) and
+      pass 2 (state struct `wsA+0x26c8` — the record region, seed
+      again (244, 8), input = **ramp − pred**), separated by 10 dummy
+      runs (state (0,1), sample 0). The `pred` array lives at
+      `wsA+0x30` (0x17b, 0x254, 0x407, 0x693, 0xad2, 0x10c4, 0x1942,
+      0x25ff, … — present at the frame-0 Process entry, matching the
+      pass-2 input deltas exactly).
+    - **The row at the C08Run return = pass 2's codes**: they agree
+      with pass 1's (l-trajectory-derived) codes through word 34 —
+      the saturation region (the tiny early scales make every
+      decision code 1) — and diverge at word 35, where the grown
+      scale makes the decision residual-sensitive and the pred
+      subtraction flips it (`row[35..37] = [0, 0, -1]` vs pass 1's
+      `[1, 1, 1]`). The mirror witness's row matches the vendor's
+      through word 34 for the same reason.
+    - **The state math is fully aligned**: the mirror's scale formula
+      (`log_table[(l>>3)&31] >> (24-B-(l>>8))`) reproduces the
+      vendor's captured scale for 39/39 trajectory points, and the l
+      evolution matches the witness's verified
+      210/345/479/.../1142 word for word.
+
+    **The remaining payload frontier**: the `pred` array's generation
+    (a watchpoint on `wsA+0x30` = 0x3a7d0 — it exists BEFORE the
+    frame-0 Process, so the writer is the setup/init phase or an
+    earlier encode pass) + modelling pass 2 (input = ramp − pred,
+    state = the record region, codes → wsA+0x1030) + the 12-word row
+    prefix semantics. Then the mirror front's `code_matrices` becomes
+    `row[12..491]` and the crossval packet comparison goes live.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

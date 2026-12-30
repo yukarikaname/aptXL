@@ -104,10 +104,13 @@ def rd_ack(s, timeout=10.0):
 def main():
     global WR2PKT
     max_stops = int(_ARGV[1]) if len(_ARGV) > 1 else 16
-    if len(_ARGV) > 2:
-        # An alternate breakpoint address (e.g. 0xb390 = the GRice_C10
-        # drive entry — the per-drive state trace).
-        WR2PKT = int(_ARGV[2], 16)
+    # Breakpoint addresses (one or more). The legacy single-address
+    # form (0xb390 = the GRice_C10 drive entry, 0xc890 = the Process
+    # call site, …) still works; multiple addresses set multiple Z0s
+    # (the round-24 wb_src trace uses the writeback + commit sites
+    # together: 0xa410 0xa2e0).
+    _BPS = [int(a, 16) for a in _ARGV[2:]] if len(_ARGV) > 2 else [WR2PKT]
+    WR2PKT = _BPS[0]
     body = c4_probe.build_body()
     driver = op.build_driver(body)
     image = op.build_image(SO)
@@ -148,7 +151,7 @@ def main():
             proc.kill()
             return
         try:
-            run(s, proc, max_stops)
+            run(s, proc, max_stops, _BPS)
         finally:
             try:
                 s.close()
@@ -161,7 +164,8 @@ def main():
                 proc.kill()
 
 
-def run(s, proc, max_stops):
+def run(s, proc, max_stops, bps=None):
+    bps = bps or [WR2PKT]
     DEADLINE = time.time() + float(os.environ.get("WP_DEADLINE", "300"))
 
     def hard_abort(why):
@@ -176,12 +180,13 @@ def run(s, proc, max_stops):
     r = rd_ack(s, 5)
     print(f"hello: {r[:20]!r}")
     ack = rd_ack(s, 5) if r[:1] == b"+" else b""
-    s.sendall(pkt(f"Z0,{WR2PKT:x},4".encode()))
-    r = rd_ack(s, 5)
-    print(f"Z0 reply on {WR2PKT:#x}: {r[:20]!r}")
-    if r[:1] in (b"", b"-"):
-        print("breakpoint rejected — aborting")
-        return
+    for bp in bps:
+        s.sendall(pkt(f"Z0,{bp:x},4".encode()))
+        r = rd_ack(s, 5)
+        print(f"Z0 reply on {bp:#x}: {r[:20]!r}")
+        if r[:1] in (b"", b"-"):
+            print("breakpoint rejected — aborting")
+            return
 
     def recv_pkt(timeout=20):
         t0 = time.time()
@@ -241,6 +246,10 @@ def run(s, proc, max_stops):
         return " ".join(f"{(w & 0xffffffff):08x}" for w in (ws or [])[:n])
 
     stops = 0
+    # The Run-hit counter (C4_SKIP_RUN — the round-24 per-sample
+    # state trace skips the first N Run hits to reach the
+    # divergence window).
+    run_hits = 0
     for _ in range(max_stops + 5):
         if time.time() >= DEADLINE:
             hard_abort("main-loop deadline")
@@ -324,18 +333,110 @@ def run(s, proc, max_stops):
         # quantiser state at the R3Q entry is the ground truth the
         # witness's record-triple seed diverges from.
         if pc == 0x63D0:
-            r2v = (w[2] if len(w) > 2 else 0) & 0xFFFFFFFF
-            r3v = (w[3] if len(w) > 3 else 0) & 0xFFFFFFFF
-            print(f"            r2={r2v:#x} r3={r3v:#x}")
-            # The window widened to 0x2f000 — the table struct (r1)
-            # and the ctx (r3) landed at 0x2fdd8/0x2fd84 in the first
-            # capture, just below the old 0x30000 floor.
-            for nm, base in (("r0", r0 & 0xFFFFFFFF), ("r1", r1 & 0xFFFFFFFF),
-                             ("r3", r3v)):
-                if 0x2F000 <= base < 0x62000:
-                    win = memread(base, 32)
-                    if win:
-                        print(f"   {nm}@{base:#x}: {words_hex(win, 8)}")
+            # C4_SKIP_RUN: skip the first N Run hits without dumping —
+            # the per-sample state trace (round 24's word-35 divergence
+            # window) starts deeper into the block. Per hit: r3[0] =
+            # the current sample, r0[0..2] = (l, scale, ctx8).
+            run_hits += 1
+            # The dump suppressor is a FLAG, not a `continue`: the
+            # loop-tail skip-dance (z0/step/Z0) must still run, or the
+            # guest re-stops at the SAME entry and never advances
+            # (the round-24 first attempt's artifact).
+            if run_hits > int(os.environ.get("C4_SKIP_RUN", "0")):
+                r2v = (w[2] if len(w) > 2 else 0) & 0xFFFFFFFF
+                r3v = (w[3] if len(w) > 3 else 0) & 0xFFFFFFFF
+                print(f"            r2={r2v:#x} r3={r3v:#x}")
+                for nm, base in (("r0", r0 & 0xFFFFFFFF),
+                                 ("r1", r1 & 0xFFFFFFFF), ("r3", r3v)):
+                    if 0x2F000 <= base < 0x62000:
+                        win = memread(base, 32)
+                        if win:
+                            print(f"   {nm}@{base:#x}: "
+                                  f"{words_hex(win, 8)}")
+        # The C08Run flow landmarks (round 24's wb_src trace): where
+        # does the per-band loop + write-back path die at the op point?
+        # a01c = the [C+0x21cc] gate, a0c8 = the bands>0 skip gate,
+        # a114 = the band loop head, a260 = the strategy loop head,
+        # a2fc = post-strategy, a40c = the write-back head. The r16-31
+        # dump pins the gate inputs (r16 = C, r20 = bands, r23 =
+        # workbuf, r25 = the n offset, r27 = the dst base).
+        if pc in (0xA01C, 0xA0C8, 0xA114, 0xA260, 0xA2FC, 0xA40C):
+            hi = " ".join(f"r{k}={w[k] & 0xffffffff:#x}"
+                          for k in range(16, 32) if len(w) > k)
+            print(f"            {hi}")
+        # The axBlock_R3_FIX entry (0x8694, round 24): the quantize
+        # side's block runner — C+0x60 at entry shows whether the
+        # PREVIOUS block/call already overwrote the sample row (the
+        # in-place code-matrix write) or the row is still the pump's
+        # ramp. r31 (in the header line) attributes the caller.
+        if pc == 0x8694:
+            cmw = memread(C + 0x60, 32)
+            print(f"   cm(R3_FIX): {words_hex(cmw, 8)}")
+        # The code write-back (C08Run a40c-a440, round 24's wb_src
+        # trace): the per-band copy `dst_i = [stage1 + 4·comp0·i]`
+        # with dst = r27 + [C+8]·4 + comp0·4·i (lands at C+0x60 — the
+        # code matrix the drives consume) and src auto-incrementing
+        # from stage1 = [r23+4]. r16 = C, r25 = the n offset, r23 =
+        # the stage block, r27 = the band dst base, r29 = the desc.
+        # Capture the stage words, the SOURCE contents (the wb_src the
+        # mirror stands in for) and the pre-overwrite C+0x60 row.
+        # The C08Run return point (0xc6b0, the instruction after the
+        # Process-side C08Run call at 0xc6ac): the code-matrix state
+        # when the quantize side finishes + the ws+0x1030 code rows
+        # (the R3Q strategy outputs) — the matrix-vs-row relation is
+        # the round-24 wb_src question.
+        if pc == 0xC6B0:
+            # The widened row (128 words): the shift hypothesis
+            # (cm[i] == wsA_row[i+1]) needs the full window.
+            for nm, addr in (("wsA", 0x3A7A0), ("wsB", 0x38010)):
+                w1030 = memread(addr + 0x1030, int(
+                    os.environ.get("C4_ROW_LEN", "32"), 0))
+                if w1030:
+                    print(f"   {nm}+0x1030: "
+                          f"{words_hex(w1030, len(w1030))}")
+        if pc == 0xA410:
+            r16v = w[16] & 0xFFFFFFFF
+            r23v = w[23] & 0xFFFFFFFF
+            r25v = w[25] & 0xFFFFFFFF
+            r27v = w[27] & 0xFFFFFFFF
+            r29v = w[29] & 0xFFFFFFFF
+            print(f"            r16={r16v:#x} r23={r23v:#x} r25={r25v:#x} "
+                  f"r27={r27v:#x} r29={r29v:#x}")
+            if r16v:
+                nn = memread(r16v + r25v, 4)
+                d2 = memread(r16v + 8, 4)
+                c0 = memread(r16v, 4)
+                print(f"            n={nn[0] & 0xffffffff if nn else -1:#x} "
+                      f"desc2={d2[0] & 0xffffffff if d2 else -1:#x} "
+                      f"comp0={c0[0] & 0xff if c0 else -1:#x}")
+            if r23v:
+                st = memread(r23v, 16)
+                if st:
+                    print(f"   stage[r23]: {words_hex(st, 4)}")
+                    stage1 = st[1] & 0xFFFFFFFF
+                    src = memread(stage1, 0x40)
+                    print(f"   stage1={stage1:#x} src: {words_hex(src, 16)}")
+            cmw = memread(C + 0x60, 32)
+            print(f"   cm(pre): {words_hex(cmw, 8)}")
+        # The commit block's stage1 restage (C08Run a2e0): the toggle
+        # [r23+0x4f30] picks the slot sel; stage1 (r2, about to store)
+        # = [r29+0x2c] + 0x1030 + sel·0x2790 — the write-back source
+        # is the SLOT's 0x1030 code row (the cwbuf-head pair). Capture
+        # the toggle, the slot base and the new stage1.
+        if pc == 0xA2E0:
+            r23v = w[23] & 0xFFFFFFFF
+            r29v = w[29] & 0xFFFFFFFF
+            r2v = w[2] & 0xFFFFFFFF
+            print(f"            r23={r23v:#x} r29={r29v:#x} "
+                  f"new_stage1(r2)={r2v:#x}")
+            if r23v:
+                tg = memread(r23v + 0x4F30, 4)
+                print(f"   toggle[r23+0x4f30]="
+                      f"{tg[0] & 0xffffffff if tg else -1:#x}")
+            if r29v:
+                sb = memread(r29v + 0x2C, 4)
+                print(f"   slotbase[r29+0x2c]="
+                      f"{sb[0] & 0xffffffff if sb else -1:#x}")
         # The quantiser table pointer slots (point 33): the Setup
         # jump-table's pc-relative pointer table (0x66dc/0x66e4 read
         # [0x101b4]/[0x101b8] for bits<=9, [0x101bc]/[0x101c0] for
@@ -460,7 +561,10 @@ def run(s, proc, max_stops):
         # band record and the two accumulators.
         def hx(ws):
             return " ".join(f"{(w & 0xffffffff):08x}" for w in (ws or []))
-        cm = memread(C + 0x60, 32)
+        # C4_CM_LEN: the code-matrix window (default 32 = 8 words; the
+        # round-24 wb_src trace widens it to 512 = 128 words to check
+        # the row's uniformity at the drive entry).
+        cm = memread(C + 0x60, int(os.environ.get("C4_CM_LEN", "32"), 0))
         nb = memread(C + 4, 4)
         c21b4 = memread(C + 0x21B4, 4)
         c22c8 = memread(C + 0x22C8, 32)  # sym window + m22d4/m22d8/w22dc

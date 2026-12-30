@@ -4453,5 +4453,15 @@ mod tests {
             got, vendor_r3q_codes,
             "the strategy-1 code row matches the vendor capture"
         );
+
+        // The FULL 480-word row dump (round 24): the vendor's code-matrix
+        // law (the drive's C+0x60 row = wsA+0x1030 line[12..491],
+        // 480/480 vs .scratch/op480_wide.log) needs the mirror's
+        // complete strategy-1 line for the comparison — printed as hex
+        // words for the offline diff against the capture.
+        let full: Vec<String> = (0..480usize)
+            .map(|i| std::format!("{:08x}", get32(&qb.ws_a, 0x1030 + 4 * i) as u32))
+            .collect();
+        std::println!("full-row: {}", full.join(" "));
     }
 }

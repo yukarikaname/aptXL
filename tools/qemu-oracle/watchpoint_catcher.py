@@ -48,7 +48,13 @@ def rd_ack(s: socket.socket, timeout=10.0) -> bytes:
     s.settimeout(timeout)
     buf = b""
     while not buf.endswith(b"#") or len(buf) < 3:
-        chunk = s.recv(1)
+        try:
+            chunk = s.recv(1)
+        except socket.timeout:
+            # The stub may still be coming up (the QEMU boot + the
+            # 294-patch image build can outlast a short ack window);
+            # return what arrived and let the caller retry.
+            return buf
         if not chunk:
             break
         buf += chunk
@@ -80,12 +86,17 @@ def main():
              "-display", "none", "-S", "-s",
              "-d", "in_asm", "-D", INASM],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.0)
+        time.sleep(3.0)
         try:
             s = socket.create_connection(("127.0.0.1", 1234), timeout=5)
             z = pkt(f"Z2,{WATCH_ADDR:x},4".encode())
             s.sendall(z)
-            r = rd_ack(s, 5)
+            r = rd_ack(s, 20)
+            if b"OK" not in r:
+                # The stub can still be initialising (the 294-patch
+                # image build is slow); resend the watchpoint once.
+                s.sendall(z)
+                r = rd_ack(s, 20)
             print("Z2 reply:", r[:40], "(empty = unsupported)")
             if r[:1] in (b"", b"-"):
                 print("watchpoint rejected — aborting")
