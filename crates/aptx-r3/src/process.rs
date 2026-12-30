@@ -4463,5 +4463,23 @@ mod tests {
             .map(|i| std::format!("{:08x}", get32(&qb.ws_a, 0x1030 + 4 * i) as u32))
             .collect();
         std::println!("full-row: {}", full.join(" "));
+        // The recon head (round 24's pred hypothesis): the vendor's
+        // pass-2 input = ramp − pred, and pred[k] (the wsA+0x30 array)
+        // = ramp[k] − recon1[k] would make pass 2 the quantisation of
+        // pass 1's RECONSTRUCTION. Print the first recons + the implied
+        // ramp−recon deltas for the comparison against the capture
+        // (0x307e85, 0x60fdac, 0x917bf9, 0xc1f96d, …).
+        let recon_dump: Vec<String> = recons[..12]
+            .iter()
+            .map(|v| std::format!("{:08x}", *v as u32))
+            .collect();
+        std::println!("recons[0..12]: {}", recon_dump.join(" "));
+        let ramp: Vec<i32> = (0..12i32).map(|i| i * 0x0030_8000).collect();
+        let deltas: Vec<String> = ramp
+            .iter()
+            .zip(recons[..12].iter())
+            .map(|(r, c)| std::format!("{:08x}", (r - c) as u32))
+            .collect();
+        std::println!("ramp-recon[0..12]: {}", deltas.join(" "));
     }
 }

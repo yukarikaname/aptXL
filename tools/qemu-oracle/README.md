@@ -5477,13 +5477,36 @@ framing are all witness-exact.
       evolution matches the witness's verified
       210/345/479/.../1142 word for word.
 
-    **The remaining payload frontier**: the `pred` array's generation
-    (a watchpoint on `wsA+0x30` = 0x3a7d0 — it exists BEFORE the
-    frame-0 Process, so the writer is the setup/init phase or an
-    earlier encode pass) + modelling pass 2 (input = ramp − pred,
-    state = the record region, codes → wsA+0x1030) + the 12-word row
-    prefix semantics. Then the mirror front's `code_matrices` becomes
-    `row[12..491]` and the crossval packet comparison goes live.
+    **The pred array DECODED — `pred[k] = Σ_{i<k} recon1[i]`** (the
+    cumulative sum of pass 1's reconstructions): the mirror's witness
+    `recons[0..8]` = [0x17b, 0xd9, 0x1b3, 0x28c, 0x43f, 0x5f2, 0x87e,
+    0xcbd, …]; the cumsum = [0x17b, 0x254, 0x407, 0x693, 0xad2,
+    0x10c4, 0x1942, 0x25ff, …] = the `wsA+0x30` array = the exact
+    pass-2 input deltas vs the ramp (8/8 word-for-word). So the full
+    per-frame mechanism:
+
+    ```text
+    pass 1: quantise the ramp (state 0x3a708, seed (244,8))
+            → codes1 + recon1
+    staging: pred[k] = cumsum(recon1)[k]  →  wsA+0x30
+    pass 2: quantise (ramp − pred) (state wsA+0x26c8 — the record
+            region)  →  codes2  →  wsA+0x1030 row[12..491]
+    drives:  cm = C+0x60 = row[12..491] = codes2
+    ```
+
+    The codes2 tail ends in 12 zeros (cm[468..479] = 0 — the grown
+    pred drives the late-pass-2 input below every threshold), and the
+    row carries a 12-word prefix (row[0..11] = [0, codes2[0..10]] —
+    the sentinel + a leading echo) + 20 zero pad words.
+
+    **The remaining payload frontier** (now fully characterised):
+    model the two-pass structure in `Op480Front` (pass 1 → recon →
+    cumsum → pred; pass 2 on ramp−pred → codes2) with the record-
+    region state for pass 2, and point `code_matrices` at codes2.
+    The 10 dummy runs between the passes (state (0,1), sample 0) and
+    the exact staging writer's timing (the array pre-exists the
+    frame-0 Process entry — the setup phase or an earlier pass writes
+    it) are the residual unknowns; neither changes the dataflow law.
 
 ## Usage
 
