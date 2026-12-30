@@ -291,6 +291,23 @@ def run(s, proc, max_stops):
         if pc == 0x6F30:
             ad = memread(r2 & 0xFFFFFFFF, 28)
             print(f"   arg3(desc): {words_hex(ad, 7)}")
+        # The AxBlockR3Q entry (0x7ee8): the per-BLOCK quantiser
+        # capture — the Run's bits argument is [r1+0x20] (set at
+        # 0x8044 from the r1 struct), so dumping [r1+0x20] here gives
+        # the per-block width sequence (4 blocks/frame × 4 frames =
+        # 16 entries — the stop budget) WITHOUT the per-sample noise
+        # (Run fires 480× per block). The strategy-split hypothesis
+        # (point 33: s1→B=2, s2→B=9) gets its confirmation here.
+        if pc == 0x7EE8:
+            r1v = r1 & 0xFFFFFFFF
+            r2v = (w[2] if len(w) > 2 else 0) & 0xFFFFFFFF
+            r3v = (w[3] if len(w) > 3 else 0) & 0xFFFFFFFF
+            print(f"            r2={r2v:#x} r3={r3v:#x}")
+            if 0x2F000 <= r1v < 0x62000:
+                bits = memread(r1v + 0x20, 4)
+                head = memread(r1v, 16)
+                print(f"   r1@{r1v:#x} [r1+0x20]={bits[0] & 0xffffffff if bits else -1:#x}"
+                      f" head={words_hex(head, 4)}")
         # The quantiser Run entry (0x63d0, called from AxBlockR3Q
         # 0x804c): the state-seed reconciliation (point 33's gap) —
         # r0/r1 = the struct pointers (Run reads [r1+0] = the table
