@@ -4156,6 +4156,11 @@ mod tests {
             );
             return;
         };
+        // The B=2 tables — the Run-entry capture (point 33 cont.)
+        // landed [r1+0x20] = 2 on EVERY R3Q block (all frames, both
+        // call sites): the operating-point quantiser is uniformly
+        // B=2 (nu_dq2bit16 / nu_q2incr16 + the shared log table),
+        // not the B=9 the first witness run assumed.
         let mut dq: Option<Vec<i32>> = None;
         let mut incr: Option<Vec<i16>> = None;
         let mut log: Option<[u32; 32]> = None;
@@ -4169,7 +4174,7 @@ mod tests {
                 .filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
                 .collect();
             match name {
-                "nu_dq9bit16" => {
+                "nu_dq2bit16" => {
                     dq = Some(
                         bytes
                             .chunks_exact(4)
@@ -4177,7 +4182,7 @@ mod tests {
                             .collect(),
                     );
                 }
-                "nu_q9incr16" => {
+                "nu_q2incr16" => {
                     incr = Some(
                         bytes
                             .chunks_exact(2)
@@ -4196,14 +4201,14 @@ mod tests {
             }
         }
         let (Some(dq), Some(incr), Some(log)) = (dq, incr, log) else {
-            panic!("the extraction lacks the B=9 tables");
+            panic!("the extraction lacks the B=2 tables");
         };
         let tables = QuantTables {
             dq: &dq,
             incr: &incr,
             log_table: &log,
         };
-        let quant = R3Quantizer::new(tables, 9).expect("quant B=9");
+        let quant = R3Quantizer::new(tables, 2).expect("quant B=2");
 
         // ---- The hit-1 input stack (identical to the synthetic
         // witness — the capture data is stable). ----

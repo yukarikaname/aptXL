@@ -5248,18 +5248,30 @@ framing are all witness-exact.
       per sample (244 → 210 → 345 → 479 → 613 → ...). The mirror's
       record-triple seed is RIGHT; the bit width is WRONG.
 
-    **The strategy-split hypothesis**: the vendor's wsB+0x1030 codes
-    (strategy 2's output) include 0xc2 = 194 — a valid **B=9** dq
-    index (0..256) — while a B=2 quantiser (3-entry dq) cannot
-    produce 194. So strategy 1 likely runs B=2 and strategy 2 B=9
-    (the per-strategy width comes from the band/strategy context).
-    The stop budget (16) exhausted inside strategy 1's per-sample
-    loop, so strategy 2's entries are uncaptured — the follow-up
-    capture (more stops or a skip) confirms the per-strategy width.
-    The mirror reconciliation: per-strategy `R3Quantizer` builds
-    (B=2 for the variant-1 pass, B=9 for the variant-2 pass —
-    pending the confirmation), and the vendor-equality assertion
-    returns with it.
+    **The strategy-split hypothesis — REFUTED by the R3Q-entry
+    capture**: the 0x7ee8 (`AxBlockR3Q` entry) capture lands 16
+    blocks (4 frames) with **`[r1+0x20] = 2` on EVERY one** — the
+    operating-point quantiser is uniformly **B=2**, all frames, both
+    call sites (the r31 alternation 0x89e8×2 + 0x854c×1 per frame:
+    two R3_FIX blocks + one LPC block). The r1 struct head
+    `[0, 0xdfc8, 0xdb90, -25]` = the nu_dq2bit16/nu_q2incr16
+    pointers + ctx8, with the bits at +0x20 (the Run's r2 source,
+    set at 0x8044). The 0xc2 = 194 in the vendor's wsB+0x1030 is
+    therefore NOT a B=9 dq index from a strategy-2 pass — the
+    ws+0x1030 row does not hold raw R3Q codes in the mirror's
+    semantic space (a transform/scaling, or a different region's
+    semantics, sits between the quantiser output and the code row).
+
+    **The B=2 witness run**: `steady_op480_witness_real_tables`
+    switched to the B=2 tables (nu_dq2bit16 / nu_q2incr16 + the
+    shared log table) — the codes come out B=2-consistent
+    (`[0, 1, 1, -2, -1, -1, 0, 1]`, small signed values where the
+    B=9 run gave `[0, 85, 140, -147, ...]`). The remaining gap is
+    precisely the **code-row semantics**: what the vendor writes into
+    ws+0x1030 (the 194/3104 pattern) versus the raw quantiser codes —
+    the transform (scaling, re-encoding, or the write-back staging)
+    is the next decode, and the vendor-equality assertion returns
+    with it.
 
 ## Usage
 
