@@ -5508,6 +5508,65 @@ framing are all witness-exact.
     frame-0 Process entry — the setup phase or an earlier pass writes
     it) are the residual unknowns; neither changes the dataflow law.
 
+## Round 25 — the pred law is an INTEGRATOR FEEDBACK loop (not a
+## cumsum), the zero-input artifact, and codes2 closed 480/480
+
+**The cumsum model was a coincidence window.** Round 24's
+`pred[k] = Σ_{i<k} recon1[i]` matched the block-1 recons only while
+the two quantisations agreed on the dq bracket. The full law
+(`.scratch/op480_pass2_deep.log`, hits 513–545 = block-2 samples
+32–64) is one feedback loop — block 2's Run calls, its own state and
+its own codes:
+
+    pred[0] = 0;  state = the record seed (0xf4, 8);
+    x[k]    = input[k] − pred[k];
+    (code2[k], recon[k]) = Run(state, x[k]);   // state evolves
+    pred[k+1] = pred[k] + recon[k];
+
+`codes2` = this loop's codes (one Run call yields both the code and
+the pred increment). Verification under the decoded law: the state
+trajectory (l, scale), the residuals AND the codes all match the
+capture — 12/12 samples, 10/10 codes including the −1 at word 37
+(negative residual → negative recon, *impossible* under any
+cumsum-of-positive-recons model) and the 0s at 35/36. The state
+seeds identically to block 1 ((0xf4, 8) — the record region, never
+clobbered in C memory by the dispatch epilogue) and its l-trajectory
+tracks block 1's through the shared code history, diverging exactly
+where the codes first differ (k=35: residual 6.47M → idx=0 → code 0
+vs ramp → idx=1 → code 1 → l 4421 vs 4590 at k=36).
+
+**The zero-input artifact.** The full-row comparison first diverged
+at word 240 — and `x_vendor[240] = −761,268,584 = −pred[240]`
+*exactly* (`.scratch/op480_240.log`, hits 716–780): the vendor's
+input from 240 on is **zero**. Mechanism (c4_probe's `pcm_q`
+generation): each ring slot is 480 ramp words (`word[j] = j·0x6100`,
+`r6` reset per slot; the cursor advances `ENC_FRAME_BYTES//4` = 480
+words per frame), while the pump reads 960 words (the stride-2 S24
+L-channel read). At frame-0 encode time the next slot is not yet
+written → samples 240..479 read zeros. The captured row is therefore
+
+    codes2 = fb( ramp[0..240) ++ 0×240 )   — 480/480, zero mismatches
+
+(the −2 run at 240–250 + the alternating −1/0 tail fall straight out
+of the negative-residual feedback). A continuous-ramp ring fixture
+diverges at 240 — the crossval fixture now mirrors the probe's ring.
+
+**The cm 12-shift, verified:** `cm[j] = row[j+12]` for j+12 < 480,
+else 0 — 480/480 against the capture's own drive line.
+
+**Mirror implementation** (commit after 0523fc7): the dispatch
+staging in `quantize_band` IS the feedback loop — a fresh
+`QuantState` seeded from the same record words (phase-0a's source),
+`pred` accumulated per sample, the residual written back into
+`samples` (the second C08Run call re-quantises it with its own
+record-seeded, identically evolving state — its codes are the
+vendor's codes2). The `pred_staged` once-per-Process flag stays.
+
+**State of the payload:** codes2 480/480 + cm 480/480 vs the
+capture. The remaining frontier is the packet side: the drive/WBA
+consumption of the shifted cm, the 0xc2 TRUK fill on the second
+Wr2Pkt, the Rice encoding and the cross-frame carry.
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>

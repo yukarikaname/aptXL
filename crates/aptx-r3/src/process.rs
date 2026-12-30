@@ -77,7 +77,7 @@ use crate::entropy::EntropySearchReport;
 use crate::grice::GriceSetupReport;
 use crate::gricec10::GriceC10Branch;
 use crate::quant::{DeltaState, QuantState, R3Quantizer};
-use crate::r3fix::{R3FixArgs, R3FixWindows, ax_block_r3_fix};
+use crate::r3fix::{R3FixArgs, R3FixWindows, REC_BASE, REC_FIELD0, REC_STRIDE, ax_block_r3_fix};
 use crate::truk::{TrukArgs, ax_block_truk};
 use crate::trukfix::{TrukFixArgs, ax_block_truk_fix};
 use crate::truklpc::{TrukLpcArgs, ax_block_truk_lpc};
@@ -1135,34 +1135,61 @@ fn quantize_band(inp: &mut ProcessInputs<'_>, b: i32, n: i32) -> Result<(), Proc
             OpLedger { ops, op_count },
         )?;
 
-        // Round 24's two-pass staging (the op point's delta path): the
-        // vendor's SECOND pass quantises `samples − pred`, where
-        // pred[k] = the cumulative sum of the FIRST pass's recons —
-        // the wsA+0x30 array, decoded word-for-word against the
-        // pass-2 Run-entry capture (pred = [0, 0x17b, 0x254, 0x407, …]
-        // = cumsum(recon1); the pass-2 input = ramp − pred exactly,
-        // h482 = 0x308000 − 0x17b = 0x307e85). The gate mirrors the
-        // phase-3 delta branch: C+0x21b8's variant bit (0x6 at the op
-        // point; the degenerate route keeps 0 / never attaches the
-        // context). The subtraction is in place — the front's coef
-        // = [0] makes the R3_FIX predictor a no-op, so the second
-        // pass's Run input IS the mutated row.
+        // Round 25's integrator staging (the op point's delta path):
+        // the vendor's pred law is a FEEDBACK loop, not a cumsum of
+        // the first pass's recons — decoded against the pass-2
+        // Run-entry capture (`.scratch/op480_pass2_deep.log`): under
+        //   pred[0] = 0;  state = the record seed (0xf4, 8);
+        //   x[k]    = ramp[k] − pred[k];
+        //   (code, recon) = Run(state, x[k]);
+        //   pred[k+1] = pred[k] + recon,
+        // the state trajectory (l, scale), the residuals AND the codes
+        // all match the capture (12/12 samples + 10/10 codes, the
+        // −1 at word 37 and the 0s at 35/36 included). The earlier
+        // cumsum(recon1) staging matched only while the block-1 and
+        // feedback recons coincided — through word 35, where the
+        // 104.8M-deep pred first pushes the residual below the dq[1]
+        // bracket. The gate mirrors the phase-3 delta branch:
+        // C+0x21b8's variant bit (0x6 at the op point; the degenerate
+        // route keeps 0 / never attaches the context). The staged row
+        // IS the residual: the second C08Run call re-quantises it with
+        // its own record-seeded (identically evolving) state — its
+        // codes are the vendor's codes2.
         let d21b8 = c_mem
             .filter(|c| c.len() > 0x21BC)
             .map(|c| i32::from_le_bytes([c[0x21B8], c[0x21B9], c[0x21BA], c[0x21BB]]));
         if let (Some(ctx), Some(d21b8)) = (r3fix.as_mut(), d21b8) {
             // The once-per-Process flag: the dispatch route's SECOND
-            // C08Run call must not re-subtract the cumsum (the double
-            // subtraction was the 2×pred bug — the vendor stages the
-            // pred exactly once).
+            // C08Run call must not re-run the loop (the residual would
+            // be subtracted twice — the 2×pred bug).
             let gate = d21b8 & 1i32.wrapping_shl((first as u32) & 31) != 0 && !*pred_staged;
             if gate {
                 *pred_staged = true;
-                let mut acc = 0i32;
-                for i in 0..n.max(0) as usize {
-                    let r = ctx.recons[i];
-                    ctx.samples[i] = ctx.samples[i].wrapping_sub(acc);
-                    acc = acc.wrapping_add(r);
+                // The feedback state seeds from the same record words
+                // the R3_FIX phase-0a used ((0xf4, 8) at the op point).
+                let rec_off = REC_BASE + (first as usize) * REC_STRIDE + REC_FIELD0;
+                if let Some(c) = c_mem.filter(|c| c.len() > rec_off + 8) {
+                    let f0 = i32::from_le_bytes([
+                        c[rec_off],
+                        c[rec_off + 1],
+                        c[rec_off + 2],
+                        c[rec_off + 3],
+                    ]);
+                    let f1 = i32::from_le_bytes([
+                        c[rec_off + 4],
+                        c[rec_off + 5],
+                        c[rec_off + 6],
+                        c[rec_off + 7],
+                    ]);
+                    let mut fb_state = QuantState { l: f0, scale: f1 };
+                    let mut pred = 0i32;
+                    for i in 0..n.max(0) as usize {
+                        let x = ctx.samples[i].wrapping_sub(pred);
+                        let mut res = x;
+                        let _code = ctx.quant.run(&mut fb_state, &mut res);
+                        ctx.samples[i] = x;
+                        pred = pred.wrapping_add(res);
+                    }
                 }
             }
         }

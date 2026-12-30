@@ -137,17 +137,25 @@ fn run_one_frame(dq: &[i32], incr: &[i16], log: &[u32; 32]) -> (Vec<u8>, Vec<i32
     let mut front = Op480Front::new(tables).expect("the B=2 front builds");
     let mut pz = Op480Packetizer::new(ENC_BASE, DATA_BASE, DATA_X);
 
+    // The probe's ring fixture (round 25, decoded from c4_probe's
+    // pcm_q generation): each frame's slot is 480 ramp words
+    // (word[j] = j·0x6100, r6 reset per slot) and the cursor advances
+    // 480 words per frame — while the pump reads 960 words (the
+    // stride-2 S24 L-channel read). At frame-0 encode time the NEXT
+    // slot is not yet written, so the pump's samples 240..479 read
+    // ZEROS: the vendor's captured row = fb(ramp[0..240) ++ 0×240),
+    // 480/480 verified against the capture. A continuous ramp ring
+    // diverges at word 240 (the old fixture's artifact).
     let ring: Vec<i32> = (0..RING_WORDS as i32)
-        .map(|k| k.wrapping_mul(RAMP))
+        .map(|k| if k < 480 { k.wrapping_mul(RAMP) } else { 0 })
         .collect();
     front.reset_cursor();
     front.run_frame(&ring, RING_BASE).expect("front frame");
     let mats = front.code_matrices();
-    // Round 24: the full head window (48 words) — the vendor's row
-    // (= codes2) diverges from codes1 at word 35; the pred-staged
-    // second pass must flip it there too.
-    let call1: Vec<i32> = mats.call1.iter().copied().take(48).collect();
-    let call2: Vec<i32> = mats.call2.iter().copied().take(48).collect();
+    // Round 25: the FULL matrices (480 words) — the test compares
+    // call2 against the vendor's row capture word-for-word.
+    let call1: Vec<i32> = mats.call1.to_vec();
+    let call2: Vec<i32> = mats.call2.to_vec();
 
     let gates = [0x10i32, 0];
     let strats = [1u8, 0];
@@ -214,14 +222,79 @@ fn op480_real_tables_crossval() {
     let head: String = packet.iter().take(32).map(|b| format!("{b:02x}")).collect();
     eprintln!("packet head   = {head}");
     eprintln!("vendor OUT    = 90c88100 244992a4 92244992 aaae2e49 (frame 3)");
-    // Round 24: the code matrix IS codes2 now (the pred-staged second
-    // pass). The match against the vendor's row (= codes2) runs through
-    // word 35; the divergence at 36 traces to the vendor's pass-1
-    // INTERNAL prediction (recon1_v[35] = the LO-level recon at
-    // scale1[35] — the vendor's pass-1 residual is ~87-102M below the
-    // raw ramp there; the mirror's coef=[0] predictor is a no-op).
-    eprintln!("vendor codes2 = [0, 1x34, 0x2, -1, 0x9, ...] (row[0..48])");
-    eprintln!("match window  = words [0..36); divergence: pass-1 internal pred");
+
+    // Round 25: the integrator staging (the decoded pred feedback
+    // loop) — the FULL codes2 vs the vendor's row capture
+    // (.scratch/op480_wide.log hit #1, wsA+0x1030 = 500 words), plus
+    // the cm 12-shift cross-check (the capture's drive line: the
+    // vendor's cm = row[12..491], 480/480 vs the capture itself).
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    if let Ok(wide) =
+        std::fs::read_to_string(Path::new(manifest).join("../../.scratch/op480_wide.log"))
+    {
+        let hit = wide.split("== hit #").nth(1).unwrap_or("");
+        let parse_row = |line: &str, prefix: &str| -> Vec<i32> {
+            line.lines()
+                .find(|l| l.trim().starts_with(prefix))
+                .map(|l| {
+                    l.trim()
+                        .split_once(':')
+                        .map(|(_, h)| {
+                            h.split_whitespace()
+                                .filter_map(|w| u32::from_str_radix(w, 16).ok())
+                                .take(480)
+                                .map(|w| w as i32)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default()
+        };
+        let vrow = parse_row(hit, "wsA+0x1030:");
+        if vrow.len() == 480 {
+            let mism: Vec<usize> = (0..480).filter(|&i| call2[i] != vrow[i]).collect();
+            eprintln!(
+                "FULL-ROW codes2 vs vendor row: {} mismatches{}",
+                mism.len(),
+                if mism.is_empty() {
+                    " (480/480)".to_string()
+                } else {
+                    format!(" first at {mism:?}")
+                }
+            );
+        }
+        // The cm 12-shift: the vendor's drive source = codes2[12..491]
+        // ++ 12 zeros — cross-checked against the capture's own cm.
+        if let Some(dl) = hit.lines().find(|l| l.contains("cm=")) {
+            let vcm: Vec<i32> = dl
+                .split_once("cm=")
+                .map(|(_, h)| {
+                    h.split_whitespace()
+                        .filter_map(|w| u32::from_str_radix(w, 16).ok())
+                        .take(480)
+                        .map(|w| w as i32)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if vcm.len() == 480 {
+                let smism: Vec<usize> = (0..480)
+                    .filter(|&j| {
+                        let expect = if j + 12 < 480 { call2[j + 12] } else { 0 };
+                        vcm[j] != expect
+                    })
+                    .collect();
+                eprintln!(
+                    "FULL-CM  cm vs codes2[12..]++0: {} mismatches{}",
+                    smism.len(),
+                    if smism.is_empty() {
+                        " (480/480)".to_string()
+                    } else {
+                        format!(" first at {smism:?}")
+                    }
+                );
+            }
+        }
+    }
 
     // The structural contract (the byte-exact payload is the gated
     // follow-up — the wb_src staging / cross-frame carry).
