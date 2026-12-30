@@ -31,6 +31,33 @@
 //!   staging (the front's write-back source is still the provisional
 //!   fixed pattern) and the cross-frame carry — the focused-RE items
 //!   tracked in the oracle ledger.
+//!
+//! # The pinned divergence (round 24's localisation)
+//!
+//! The packetiser encodes the code matrix at `C+0x60` (the pump dst,
+//! OVERWRITTEN in place by the write-back). The vendor's `wr2pkt`
+//! capture reads that row (`.scratch/op480_wr2pkt.log`'s `cm=`): the
+//! operating point's code matrix is `[0x1 × 8]` for most drives (the
+//! ramp input saturates the B=2 quantiser to a uniform code) and
+//! `[0xc2 × 8]` for the `c21b4 = 9` drive (the code-to-symbol step,
+//! `0xc2 = 0x308000 >> 14`). The mirror's write-back copies the
+//! PROVISIONAL `wb_src` stand-in, so its code-matrix head is
+//! `[0x11 × 8]` — the divergence is the `wb_src` staging, two distinct
+//! gaps:
+//!
+//! * **(A) the commit-block staging**: the vendor stages the write-back
+//!   source through the `0x2790`-stride slot pair (workbuf+0x10 /
+//!   workbuf+0x27a0 — the cwbuf-head pairs); the mirror's
+//!   `resolve_slot` does NOT model those regions ("no fixture
+//!   exercises them"), so `wb_src` stays the stand-in.
+//! * **(B) the quantiser state seed**: the vendor's code matrix
+//!   (`[1 × 8]`) is the quantiser on the CARRIED state, while the R3Q
+//!   witness's `[0, 1×7]` is on the fresh `(244, 8)` record seed
+//!   (process.rs's own gap note). Aligning the carried state is the
+//!   sibling item.
+//!
+//! Both are QEMU-capture RE items (the oracle runs on itx); neither
+//! changes the structural contract this harness asserts.
 
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
@@ -184,6 +211,13 @@ fn op480_real_tables_crossval() {
     let head: String = packet.iter().take(32).map(|b| format!("{b:02x}")).collect();
     eprintln!("packet head   = {head}");
     eprintln!("vendor OUT    = 90c88100 244992a4 92244992 aaae2e49 (frame 3)");
+    // The pinned divergence: the vendor's code matrix (C+0x60, the
+    // wr2pkt capture's `cm=`) is [1 × 8] for most drives; the mirror's
+    // is the wb_src stand-in [0x11 × 8]. The payload byte-exactness is
+    // gated on the commit-block wb_src staging + the carried state
+    // seed (see the module docs).
+    eprintln!("vendor cm     = [1 x 8] (most drives) / [0xc2 x 8] (c21b4=9)");
+    eprintln!("mirror wb_dst = [0x11 x 8] (provisional wb_src stand-in)");
 
     // The structural contract (the byte-exact payload is the gated
     // follow-up — the wb_src staging / cross-frame carry).

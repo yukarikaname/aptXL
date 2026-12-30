@@ -5415,6 +5415,26 @@ framing are all witness-exact.
     `wb_src` staging (the cwbuf-head-pair capture), distinct from the
     (now-aligned) quantiser width/path.
 
+    **The payload divergence localises to the code matrix (round 24
+    cont.)**: the packetiser encodes the code matrix at `C+0x60` (the
+    pump dst, OVERWRITTEN in place by the write-back). The `wr2pkt`
+    capture reads that row (`cm = memread(C+0x60)`,
+    `.scratch/op480_wr2pkt.log`): the operating point's code matrix is
+    **`[0x1 × 8]` for most drives** (the ramp input saturates the B=2
+    quantiser to a uniform code) and **`[0xc2 × 8]` for the
+    `c21b4 = 9` drive** (the code-to-symbol step, `0xc2 = 0x308000 >>
+    14`). The mirror's write-back copies the provisional `wb_src`
+    stand-in, so its code-matrix head is `[0x11 × 8]`. TWO distinct
+    gaps block the payload: **(A)** the commit-block staging — the
+    vendor stages the write-back source through the `0x2790`-stride
+    slot pair (workbuf+0x10 / workbuf+0x27a0, the cwbuf-head pairs);
+    the mirror's `resolve_slot` does NOT model those regions ("no
+    fixture exercises them"), so `wb_src` stays the stand-in;
+    **(B)** the quantiser state seed — the vendor's code matrix
+    (`[1 × 8]`) is the quantiser on the CARRIED state, while the R3Q
+    witness's `[0, 1×7]` is on the fresh `(244, 8)` record seed. Both
+    are QEMU-capture RE items (the oracle runs on itx).
+
 ## Usage
 
     oracle_probe.py smoke <libaptXAdaptiveEnc3.so>
