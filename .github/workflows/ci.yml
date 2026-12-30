@@ -23,6 +23,15 @@ jobs:
           toolchain: nightly-2026-12-22 # sync: rust-toolchain.toml
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The pw-plugin build.rs compiles the vendored C half on Linux
+      # (the plugin only ever loads on a PipeWire host) — the runners
+      # lack the BlueZ + spa headers, so install them before any cargo
+      # invocation touches the workspace. The unittest harnesses never
+      # link the C objects (verified on the Fedora box: no spa/bluetooth
+      # deps in the harness binary), so the spa RUNTIME lib is not
+      # needed here — only the headers.
+      - name: codec-plugin C deps (BlueZ + spa headers)
+        run: sudo apt-get update && sudo apt-get install -y libbluetooth-dev libspa-0.2-dev
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy
