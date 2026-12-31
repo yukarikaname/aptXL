@@ -230,6 +230,12 @@ pub struct GriceC10DriveReport {
     /// compares them directly to resolve the Rice window at the op
     /// point. Fixed-size (no_std — the report stays allocation-free).
     pub k_bytes: [u8; 16],
+    /// Round 26c forensics: the first 8 PredictorInfo ops (value,
+    /// width) — the pred bit sequence feeding the stream.
+    pub pred_ops_dbg: [(i32, i32); 8],
+    /// Round 26c forensics: the first 12 GRiceWrite ops (value,
+    /// width) — the length field + the leading Rice writes.
+    pub gw_ops_dbg: [(i32, i32); 12],
     /// The chunk-size field `(value, width)` written to handleA.
     pub chunk: (i32, i32),
     /// PredictorInfo writes emitted.
@@ -490,6 +496,23 @@ pub fn grice_c10_drive(
             let n = groups.min(16);
             kb[..n].copy_from_slice(&inp.k_bytes[..n]);
             kb
+        },
+        pred_ops_dbg: {
+            let mut d = [(0i32, 0i32); 8];
+            for (slot, op) in d.iter_mut().zip(inp.pred_ops[..pred_writes.min(8)].iter()) {
+                *slot = match *op {
+                    crate::predictorinfo::PredInfoOp::BitWr { value, width } => (value, width),
+                    _ => (0x10000, 0),
+                };
+            }
+            d
+        },
+        gw_ops_dbg: {
+            let mut d = [(0i32, 0i32); 12];
+            for (slot, op) in d.iter_mut().zip(inp.gw_ops[..gw_writes.min(12)].iter()) {
+                *slot = (op.value, op.width);
+            }
+            d
         },
         chunk,
         pred_writes,

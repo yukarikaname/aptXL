@@ -232,6 +232,16 @@ fn run_one_frame(
         vendor_k2,
         "drive#2 k vs the vendor kbuf capture (TRUK fill feed)"
     );
+    // Round 26c forensics: the preamble write counts + the data buffer
+    // (the bitstream the drives write) — mapping the window [10-13].
+    eprintln!(
+        "pred_writes: d1={} d2={}  chunk: d1={:?} d2={:?}",
+        run.d1.pred_writes, run.d2.pred_writes, run.d1.chunk, run.d2.chunk
+    );
+    eprintln!("data[0:24] = {:02x?}", &pz.data[..24]);
+    eprintln!("d1 pred_ops = {:?}", run.d1.pred_ops_dbg);
+    eprintln!("d1 gw_ops   = {:?}", &run.d1.gw_ops_dbg[..8]);
+    eprintln!("d2 pred_ops = {:?}", run.d2.pred_ops_dbg);
     let packet = pz.packet(run.packet_len).to_vec();
     (packet, call1, call2, raw)
 }

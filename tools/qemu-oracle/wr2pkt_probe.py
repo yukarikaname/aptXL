@@ -571,6 +571,25 @@ def run(s, proc, max_stops, bps=None):
                       f"{' '.join(f'{b:02x}' for b in bs)}")
             else:
                 print(f"   kbuf@{r1v:#x}: READ-FAIL")
+            # Round 26c: the PredictorInfo inputs AT the GRiceWrite
+            # entry — PredictorInfo (b490) has just run and nothing
+            # rewrites the C words before b498, so these are the exact
+            # values the vendor's pred path consumed (the wide-log
+            # 0xc6b0 captures were the call#2 RETURN — the wrong
+            # moment for drive#1, which runs BEFORE call#2).
+            for nm, off, ln in (
+                ("gates22f4", 0x22F4, 8),
+                ("strats231c", 0x231C, 4),
+                ("c21b4_21b4", 0x21B4, 4),
+                ("w2324_2324", 0x2324, 8),
+                ("m22d48_22d4", 0x22D4, 8),
+                ("w22dc_22dc", 0x22DC, 4),
+                ("cm_60", 0x60, 8),
+                ("ft_12a5", 0x12A5, 4),
+            ):
+                wv = memread(C + off, ln)
+                print(f"   {nm}: "
+                      f"{words_hex(wv, max(1, ln // 4)) if wv else 'FAIL'}")
         # data region head + ENC_OUT head (C4_ENC_LEN: the round-25
         # packet ground truth — the full frame payload width; the
         # Run entry is BEFORE the frame's Process, so the head is the
