@@ -223,6 +223,13 @@ pub struct GriceC10DriveReport {
     pub setup: GriceSetupReport,
     /// EntropySearch report (incl. `max_k` — the UE marker value).
     pub search: EntropySearchReport,
+    /// Round 26 diagnostic: the per-block Rice k EntropySearch picked
+    /// (64-code blocks; `search.blocks` = the valid length). The
+    /// vendor's stack-local buffer carries the same values — the QEMU
+    /// capture at the GRiceWrite entry (0xb210, r1 = the buffer)
+    /// compares them directly to resolve the Rice window at the op
+    /// point. Fixed-size (no_std — the report stays allocation-free).
+    pub k_bytes: [u8; 16],
     /// The chunk-size field `(value, width)` written to handleA.
     pub chunk: (i32, i32),
     /// PredictorInfo writes emitted.
@@ -478,6 +485,12 @@ pub fn grice_c10_drive(
         branch,
         setup,
         search,
+        k_bytes: {
+            let mut kb = [0u8; 16];
+            let n = groups.min(16);
+            kb[..n].copy_from_slice(&inp.k_bytes[..n]);
+            kb
+        },
         chunk,
         pred_writes,
         gw_writes,

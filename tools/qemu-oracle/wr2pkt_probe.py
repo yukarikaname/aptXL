@@ -550,6 +550,27 @@ def run(s, proc, max_stops, bps=None):
             if rec:
                 nz = [(i, v & 0xFFFFFFFF) for i, v in enumerate(rec) if v]
                 print(f"   rec1b10 nz={nz}")
+        # Round 26: the vendor's EntropySearch k_bytes — GRiceWrite's
+        # arg1 (r1) = the EntropySearch output buffer (GRice_C10's
+        # r29+0x10 stack local; memset 0x50 at b3a4; filled by the b3e0
+        # EntropySearch call; consumed by GRiceWrite at b498 — the
+        # 0xb210 entry sees r1 = the filled buffer). Layout per the 16w
+        # decode: [0xc] = max_k, the per-block k's follow (64-code
+        # blocks). The full 80-byte dump pins the layout empirically.
+        # The comparison target: the mirror's entropy_search at the op
+        # point (480 codes / 8 blocks — the k rule was only Z1-verified
+        # at count=8), to resolve the Rice window [10-13].
+        if pc == 0xB210:
+            r1v = r1 & 0xFFFFFFFF
+            kb = memread(r1v, 80)
+            if kb:
+                bs = b"".join(
+                    (w & 0xFFFFFFFF).to_bytes(4, "little") for w in kb
+                )
+                print(f"   kbuf@{r1v:#x}: "
+                      f"{' '.join(f'{b:02x}' for b in bs)}")
+            else:
+                print(f"   kbuf@{r1v:#x}: READ-FAIL")
         # data region head + ENC_OUT head (C4_ENC_LEN: the round-25
         # packet ground truth — the full frame payload width; the
         # Run entry is BEFORE the frame's Process, so the head is the

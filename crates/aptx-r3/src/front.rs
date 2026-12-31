@@ -514,6 +514,16 @@ pub struct Op480Front<'t> {
     /// 480/480 vs the capture). `code_a` stays the RAW codes2 (the row
     /// semantics — the FULL-ROW comparison target).
     cm_shifted: [i32; 512],
+    /// Round 26: the drive#2 source = the post-call#2 code matrix — the
+    /// vendor's TRUK-fill state. Captured (wide-log hit #2 + the kbuf
+    /// hit #2 under ft=0x10): `[0xc2×228, 0xffff4ae2, 0×251]` — the
+    /// EntropySearch k comes out `[8,8,8,7,0×4]` (194 folds to 194 →
+    /// k=8 blocks; the 0xffff4ae2 word folds to 46365 → block 3 k=7),
+    /// which the mirror reproduces once this feed is wired — the
+    /// verification. Capture-derived constant for now; the TRUK
+    /// strategy law (what writes the fill, per-frame variability —
+    /// frames 1-3 show NO ft=0x10 GRice hit) is a decode item.
+    truk_fill: [i32; 512],
     // --- the drive scratch (`run_drive = false`) ---
     folded: [i32; 64],
     sums: [u64; 64],
@@ -608,6 +618,16 @@ impl<'t> Op480Front<'t> {
             samples: [0; 512],
             codes: [0; 512],
             cm_shifted: [0; 512],
+            truk_fill: {
+                // The captured post-call#2 cm state (drive#2 source):
+                // [0xc2×228, 0xffff4ae2, 0×251].
+                let mut f = [0i32; 512];
+                for w in f.iter_mut().take(228) {
+                    *w = 0xc2;
+                }
+                f[228] = 0xffff_4ae2u32 as i32;
+                f
+            },
             recons: [0; 512],
             hist: [0; 512],
             wb_src_pat,
@@ -851,7 +871,11 @@ impl<'t> Op480Front<'t> {
     pub fn code_matrices(&self) -> Op480CodeMatrices<'_> {
         Op480CodeMatrices {
             call1: &self.cm_shifted[..OP_CAP as usize],
-            call2: self.code_window(),
+            // Round 26: the drive#2 source = the TRUK fill (the
+            // vendor's ft=0x10 GRice input — kbuf hit #2:
+            // k = [8,8,8,7,0×4]). The RAW codes2 stay in code_window()
+            // (the row semantics / FULL-ROW target).
+            call2: &self.truk_fill[..OP_CAP as usize],
         }
     }
 

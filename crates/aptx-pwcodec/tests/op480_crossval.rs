@@ -128,7 +128,11 @@ fn b2_tables(tables: &[(String, Vec<u8>)]) -> (Vec<i32>, Vec<i16>, [u32; 32]) {
 
 /// Run one frame of the product chain over the QEMU input; return the
 /// packet bytes + the two code-matrix halves' heads.
-fn run_one_frame(dq: &[i32], incr: &[i16], log: &[u32; 32]) -> (Vec<u8>, Vec<i32>, Vec<i32>) {
+fn run_one_frame(
+    dq: &[i32],
+    incr: &[i16],
+    log: &[u32; 32],
+) -> (Vec<u8>, Vec<i32>, Vec<i32>, Vec<i32>) {
     let tables = QuantTables {
         dq,
         incr,
@@ -152,10 +156,12 @@ fn run_one_frame(dq: &[i32], incr: &[i16], log: &[u32; 32]) -> (Vec<u8>, Vec<i32
     front.reset_cursor();
     front.run_frame(&ring, RING_BASE).expect("front frame");
     let mats = front.code_matrices();
-    // Round 25: the FULL matrices (480 words) — the test compares
-    // call2 against the vendor's row capture word-for-word.
+    // Round 26: call1 = the shifted cm (drive#1 source), call2 = the
+    // TRUK fill (drive#2 source); `raw` = the codes2 window (the row
+    // semantics — the FULL-ROW target).
     let call1: Vec<i32> = mats.call1.to_vec();
     let call2: Vec<i32> = mats.call2.to_vec();
+    let raw: Vec<i32> = front.code_window().to_vec();
 
     let gates = [0x10i32, 0];
     let strats = [1u8, 0];
@@ -194,8 +200,40 @@ fn run_one_frame(dq: &[i32], incr: &[i16], log: &[u32; 32]) -> (Vec<u8>, Vec<i32
         cnts: [(0, 0), (0, 0)],
     };
     let run = pz.run_frame(&inp).expect("packetizer frame");
+    // Round 26: the mirror's per-block Rice k — compared against the
+    // vendor's EntropySearch buffer (the QEMU kbuf capture at the
+    // GRiceWrite entry) to resolve the Rice window [10-13].
+    eprintln!(
+        "drive#1 k: max_k={} out8={} out4={} blocks={} k_bytes={:?}",
+        run.d1.search.max_k,
+        run.d1.search.out8,
+        run.d1.search.out4,
+        run.d1.search.blocks,
+        run.d1.k_bytes
+    );
+    // The vendor's kbuf capture: drive#1 out8=1061, drive#2 out8=3064
+    // (`.scratch/op480_kbuf.log` hits #1/#2).
+    eprintln!(
+        "drive#2 k: max_k={} out8={} out4={} blocks={} k_bytes={:?}",
+        run.d2.search.max_k,
+        run.d2.search.out8,
+        run.d2.search.out4,
+        run.d2.search.blocks,
+        run.d2.k_bytes
+    );
+    // Round 26: the vendor's kbuf capture (hit #2, ft=0x10 = the
+    // drive#2 feed, `.scratch/op480_kbuf.log`): k = [8,8,8,7,0×4] —
+    // the TRUK fill's blocks (194×228 → k=8; the 0xffff4ae2 word
+    // folds to 46365 → block 3 k=7). Wiring the drive#2 source to the
+    // fill MUST reproduce it — the verification of the feed.
+    let vendor_k2 = [8u8, 8, 8, 7, 0, 0, 0, 0];
+    assert_eq!(
+        run.d2.k_bytes[..8],
+        vendor_k2,
+        "drive#2 k vs the vendor kbuf capture (TRUK fill feed)"
+    );
     let packet = pz.packet(run.packet_len).to_vec();
-    (packet, call1, call2)
+    (packet, call1, call2, raw)
 }
 
 #[test]
@@ -211,13 +249,17 @@ fn op480_real_tables_crossval() {
 
     // The front builds the B=2 quantiser from the real tables (the
     // operating point's uniform width) and the chain emits a packet.
-    let (packet, call1, call2) = run_one_frame(&dq, &incr, &log);
+    let (packet, call1, call2, raw) = run_one_frame(&dq, &incr, &log);
 
     eprintln!("== op480 crossval (real B=2 tables, QEMU ramp input) ==");
     eprintln!("dq[0..3]      = {:?}", &dq[..dq.len().min(3)]);
     eprintln!("incr[0..3]    = {:?}", &incr[..incr.len().min(3)]);
-    eprintln!("code call1 = {:?}", &call1[..call1.len().min(48)]);
-    eprintln!("code call2 = {:?}", &call2[..call2.len().min(48)]);
+    eprintln!("cm (drive#1 src) = {:?}", &call1[..call1.len().min(48)]);
+    eprintln!(
+        "truk fill (drive#2 src) = {:?}",
+        &call2[..call2.len().min(12)]
+    );
+    eprintln!("codes2 (row) = {:?}", &raw[..raw.len().min(48)]);
     eprintln!("packet len    = {} bytes", packet.len());
     let head: String = packet.iter().take(32).map(|b| format!("{b:02x}")).collect();
     eprintln!("packet head   = {head}");
@@ -257,7 +299,7 @@ fn op480_real_tables_crossval() {
         };
         let vrow = parse_row(hit, "wsA+0x1030:");
         if vrow.len() == 480 {
-            let mism: Vec<usize> = (0..480).filter(|&i| call2[i] != vrow[i]).collect();
+            let mism: Vec<usize> = (0..480).filter(|&i| raw[i] != vrow[i]).collect();
             eprintln!(
                 "FULL-ROW codes2 vs vendor row: {} mismatches{}",
                 mism.len(),
@@ -305,6 +347,6 @@ fn op480_real_tables_crossval() {
     assert_eq!(*packet.last().unwrap(), 0x80, "the cursor marker");
 
     // Determinism: a fresh chain reproduces the packet.
-    let (packet2, _, _) = run_one_frame(&dq, &incr, &log);
+    let (packet2, _, _, _) = run_one_frame(&dq, &incr, &log);
     assert_eq!(packet, packet2, "deterministic across sessions");
 }

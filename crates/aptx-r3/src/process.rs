@@ -101,6 +101,7 @@ fn skipped_drive_report() -> GriceC10DriveReport {
             max_k: 0,
             blocks: 0,
         },
+        k_bytes: [0; 16],
         chunk: (0, 0),
         pred_writes: 0,
         gw_writes: 0,
