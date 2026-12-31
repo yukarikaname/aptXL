@@ -389,3 +389,120 @@ fn op480_real_tables_crossval() {
     let (packet2, _, _, _) = run_one_frame(&dq, &incr, &log);
     assert_eq!(packet, packet2, "deterministic across sessions");
 }
+
+/// Round 26f: the cross-frame harness — FOUR frames over one
+/// persistent front+packetizer (the frame-0-only `run_one_frame`
+/// resets the front per call). The per-frame vendor inputs come from
+/// the 0x6f30/0xb458/0xb210 capture (`.scratch/op480_frames.log`):
+///
+/// * d1 begain carry: f0/f3 = 4 bits "1100" (data[0] = c8), f1/f2 =
+///   6 bits "111100" (data[0] = f2) — the mirror's framer_begain
+///   computes the carry from the evolving framer state; the harness
+///   REPORTS it for comparison.
+/// * w22dc: d1 = [255, 0, 0, 0] (the pred tail T1/T3 — f0 d1 emits
+///   the 7-bit "0100010", the rest the 6-bit "010000"); d2 = all 0.
+///   c21b4 walks 9→4 across the run but never reaches the op stream
+///   (strats 2/7 skip the record loop).
+/// * gates/strats/w2324s per drive (the 26c captures).
+#[test]
+fn op480_multiframe_0_3() {
+    let Some(tables) = load_tables() else {
+        eprintln!("SKIP: .scratch/tables/tables.txt missing");
+        return;
+    };
+    let (dq, incr, log) = b2_tables(&tables);
+    let mut front = Op480Front::new(QuantTables {
+        dq: &dq,
+        incr: &incr,
+        log_table: &log,
+    })
+    .expect("front");
+    let mut pz = Op480Packetizer::new(ENC_BASE, DATA_BASE, DATA_X);
+
+    // The cursor advances 2×960 = 1920 words per frame — four frames
+    // need 7680 ring words (the frame-0 fixture's 3840 covers two).
+    // Slot 0 = the 480 ramp words; the later slots read ZEROS (the
+    // vendor's f1-f3 code heads are the carried-state uniform 1s —
+    // the mirror's zero-sample fb output is the close family).
+    const MF_RING: usize = 7680;
+    let ring: Vec<i32> = (0..MF_RING as i32)
+        .map(|k| if k < 480 { k.wrapping_mul(RAMP) } else { 0 })
+        .collect();
+    front.reset_cursor();
+
+    let w22dc_d1 = [255i32, 0, 0, 0];
+    let gates1 = [2i32, 0];
+    let gates2 = [0x10i32, 0];
+    let strats1 = [2u8];
+    let strats2 = [7u8];
+    let w2324_1 = [1i32, 2];
+    let w2324_2 = [1i32, 9];
+    let chunk_table = [(0i32, 1i32); OP_CHUNK_TABLE_LEN];
+    let sym = [0u8, 0];
+    let table = [0x10i32];
+    let rec0 = [0i32; 53];
+    let empty: &[i32] = &[];
+    let recs: [&[i32]; 2] = [&rec0[..], empty];
+
+    for (f, w22dc) in (0..4usize).zip(w22dc_d1) {
+        front.run_frame(&ring, RING_BASE).expect("front frame");
+        let mats = front.code_matrices();
+        let raw = front.code_window().to_vec();
+        let inp = Op480FrameInputs {
+            begain_desc: SrcDesc {
+                base: ENC_BASE,
+                read_off: 0,
+                write_off: 0,
+                x: 0x800,
+            },
+            sdesc_base: DATA_BASE,
+            gate: 1,
+            c29fc: 1,
+            fts: [0x11, 0x10],
+            type_byte: 0,
+            h29c8: 0x1E0,
+            fields: [0, 0x10],
+            bands: 1,
+            count: 480,
+            stride: 1,
+            codes: [mats.call1, mats.call2],
+            gates: [&gates1, &gates2],
+            strats: [&strats1, &strats2],
+            w2324s: [&w2324_1, &w2324_2],
+            sym: &sym,
+            table: &table,
+            recs: &recs,
+            chunk_table: &chunk_table,
+            m22d4: 0,
+            m22d8: 0,
+            cnts: [(9, w22dc), (9, 0)],
+        };
+        let run = pz.run_frame(&inp).expect("packetizer frame");
+        eprintln!("== frame {f}");
+        eprintln!("   begain carry = {:?}", run.carry);
+        eprintln!("   d1 data[0:16] = {:02x?}", &pz.dbg_d1_data[..16]);
+        eprintln!(
+            "   d1 composer: acc={:#04x} bitpos={}",
+            pz.dbg_d1_acc, pz.dbg_d1_bitpos
+        );
+        eprintln!("   codes2[0:48]  = {:?}", &raw[..48.min(raw.len())]);
+        eprintln!(
+            "   call1[0:40]   = {:?}",
+            &mats.call1[..40.min(mats.call1.len())]
+        );
+        eprintln!("   w1 enc[0:16]  = {:02x?}", &pz.dbg_w1_enc[..16]);
+        eprintln!("   post data[0:16] = {:02x?}", &pz.data[..16]);
+        eprintln!(
+            "   pred_writes: d1={} d2={}  k: d1 max_k={} d2 max_k={}",
+            run.d1.pred_writes, run.d2.pred_writes, run.d1.search.max_k, run.d2.search.max_k
+        );
+        let packet = pz.packet(run.packet_len).to_vec();
+        eprintln!(
+            "   packet len={} head={:02x?} tail={:02x?}",
+            packet.len(),
+            &packet[..16.min(packet.len())],
+            &packet[packet.len().saturating_sub(8)..]
+        );
+        pz.park_between_frames();
+    }
+}
