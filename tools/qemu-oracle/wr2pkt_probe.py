@@ -317,6 +317,45 @@ def run(s, proc, max_stops, bps=None):
                 head = memread(r1v, 16)
                 print(f"   r1@{r1v:#x} [r1+0x20]={bits[0] & 0xffffffff if bits else -1:#x}"
                       f" head={words_hex(head, 4)}")
+                # Round 26h: the R3Q descriptor's prediction pointers —
+                # [r1+0x2c] = the order/count, [r1+0x30] = the hist
+                # window base, [r1+0x38] = the coef window (the MAC
+                # loop reads coef descending from it). The LPC-
+                # prediction carrier hunt: dump the pointed-to windows
+                # per call — the f1+ row divergence rides here (the
+                # seed/sample/state captures all came back identical).
+                desc = memread(r1v + 0x2C, 0x10)
+                if desc and len(desc) >= 4:
+                    order = desc[0] & 0xFFFFFFFF
+                    hist_p = desc[1] & 0xFFFFFFFF
+                    coef_p = desc[3] & 0xFFFFFFFF
+                    print(f"   r1 desc: [2c]={order:#x} [30]={hist_p:#x}"
+                          f" [38]={coef_p:#x}")
+                    if 0x8000 <= hist_p < 0x62000:
+                        hw = memread(hist_p, 32)
+                        print(f"   hist@{hist_p:#x}: {words_hex(hw, 8)}")
+                    if 0x8000 <= coef_p < 0x62000:
+                        cw = memread(coef_p, 32)
+                        print(f"   coef@{coef_p:#x}: {words_hex(cw, 8)}")
+                # Round 26h: the ws state (l, scale, ctx8) at the R3Q
+                # entry — the per-frame carrier check (the descriptor
+                # head came back identical; the STATE may not).
+                st = memread(0x3A7A0 + 0x26C8, 12)
+                if st and len(st) >= 3:
+                    print(f"   wsA state: l={st[0] & 0xFFFFFFFF:#x} "
+                          f"scale={st[1] & 0xFFFFFFFF:#x} "
+                          f"ctx8={st[2] & 0xFFFFFFFF:#x}")
+                # Round 26h: the dispatch/state-evolution inputs —
+                # the mask word (C+0x21e0, one-call-lagged), the delta
+                # gates (C+0x21c8/c4), d21b8/d21bc, and c21b4. These
+                # decide which R3_FIX path runs and how the state
+                # evolves into the row producer's per-frame seed.
+                ctlx = memread(C + 0x21B0, 0x40)
+                if ctlx and len(ctlx) >= 16:
+                    g = lambda i: ctlx[i] & 0xFFFFFFFF  # noqa: E731
+                    print(f"   ctl: b0={g(0):#x} b4={g(1):#x} b8={g(2):#x} "
+                          f"bc={g(3):#x} c0={g(4):#x} c4={g(5):#x} "
+                          f"c8={g(6):#x} e0={g(12):#x}")
             # The ws+0x1030 code-row windows (point 33's code-row
             # semantics): dumped at EVERY R3Q entry, the evolution
             # across the blocks shows what each R3Q block actually
@@ -537,12 +576,19 @@ def run(s, proc, max_stops, bps=None):
             # The Process-INPUT state (the quantize-side comparison):
             # the d21xx control block (mask @0x21e0), the FT reset
             # words @0x22f4, the huff gate @0x2968, the N mask @0x29f8
-            # and the band-0 record (C+0x1b10, the 0xd4 stride).
+            # and the record blocks. Round 26h: the span covers BOTH
+            # variant 0 (words 0..52, C+0x1b10..0x1be4) AND variant 1
+            # (words 53..105, C+0x1be4..0x1cb8) — the strategy-1
+            # R3_FIX (the vendor row's producer, wsA+0x1030 480/480)
+            # seeds from the VARIANT-1 triple (C+0x1c34 = word 73),
+            # which the 0xD4 span never covered. The +0x5c write-back
+            # slot (R3_LPC's output, R3_FIX's CLEAR-path read) is at
+            # words 23-25 (variant 0) / 76-78 (variant 1).
             ctl = memread(C + 0x21B0, 64)
             rsw = memread(C + 0x22F4, 16)
             hg = memread(C + 0x2968, 4)
             nmk = memread(C + 0x29F8, 4)
-            rec = memread(C + 0x1B10, 0xD4)
+            rec = memread(C + 0x1B10, 0x1A8)
             print(f"   ctl21: {words_hex(ctl, 16)}")
             print(f"   rsw22f4: {words_hex(rsw, 4)} "
                   f"huff={hg[0] & 0xFFFFFFFF if hg else -1:#x} "
