@@ -560,6 +560,73 @@ def run(s, proc, max_stops, bps=None):
         # The comparison target: the mirror's entropy_search at the op
         # point (480 codes / 8 blocks — the k rule was only Z1-verified
         # at count=8), to resolve the Rice window [10-13].
+        if pc == 0xB210 or pc == 0xB458:
+            # Round 26c: the packed data region + the handle state — the
+            # stream bytes as the drive packed them (the Wr2Pkt move
+            # copies data[0..] → enc[2..]). At 0xB458 (right after the
+            # WBA branch, before UE/chunk/pred) the handle acc/bitpos
+            # pin the Begain carry's bitpos; at 0xB210 (GRiceWrite
+            # entry) the data head = carry+WBA+UE+chunk+pred bits.
+            dat16 = memread(0x473C0, 16)
+            if dat16:
+                dbs = b"".join(
+                    (w & 0xFFFFFFFF).to_bytes(4, "little") for w in dat16
+                )
+                print(f"   data16@0xb210: "
+                      f"{' '.join(f'{b:02x}' for b in dbs)}")
+            hbase = C + 0x2280
+            hacc = memread(hbase + 0x8, 16)
+            if hacc and len(hacc) >= 4:
+                print(f"   handle: acc={hacc[0] & 0xff:#04x} "
+                      f"bitpos={hacc[1] & 0xff} "
+                      f"read={hacc[2] & 0xffffffff:#x} "
+                      f"write={hacc[3] & 0xffffffff:#x}")
+        if pc == 0x73D4 or pc == 0x7420:
+            # Round 26d: WBA entry / path-B entry — r0 = composer,
+            # bands = memw(r0+4), the path-A input = memw(r0+0x22f4),
+            # r1 = the emit fn, r2 = handleA, r3 = the table.
+            r0v = r0 & 0xFFFFFFFF
+            bw = memread(r0v + 4, 4) if r0v else None
+            iw = memread(r0v + 0x22F4, 4) if r0v else None
+            print(f"   WBA@{pc:#x}: r0={r0v:#x} r1={r1 & 0xFFFFFFFF:#x} "
+                  f"r2={w[2] & 0xFFFFFFFF:#x} r3={w[3] & 0xFFFFFFFF:#x} "
+                  f"bands={bw[0] & 0xFFFFFFFF if bw else -1:#x} "
+                  f"in22f4={iw[0] & 0xFFFFFFFF if iw else -1:#x}")
+        if pc == 0x7400:
+            # Round 26d: the path-A GolombRiceEncode call — r0 = out
+            # (stack), r1 = the ACTUAL input word (the flipped-packet
+            # 0x73f4 may make 0x73fc read the fresh r0 = r29!), r2 = k,
+            # r3 = r3_in.
+            print(f"   WBA@7400: r0={r0 & 0xFFFFFFFF:#x} "
+                  f"r1={r1 & 0xFFFFFFFF:#x} r2={w[2] & 0xFFFFFFFF:#x} "
+                  f"r3={w[3] & 0xFFFFFFFF:#x}")
+        if pc == 0x7408:
+            # Round 26d: write#1's callr — r0 = handle, r1/r2 = the
+            # ACTUAL (value, width) pair write#1 emits.
+            print(f"   WBA@7408: r0={r0 & 0xFFFFFFFF:#x} "
+                  f"r1={r1 & 0xFFFFFFFF:#x} r2={w[2] & 0xFFFFFFFF:#x} "
+                  f"r16={w[16] & 0xFFFFFFFF:#x} r17={w[17] & 0xFFFFFFFF:#x}")
+        if pc == 0x7414:
+            # Round 26d: write#2's callr — r1/r2 = word0/width0.
+            print(f"   WBA@7414: r0={r0 & 0xFFFFFFFF:#x} "
+                  f"r1={r1 & 0xFFFFFFFF:#x} r2={w[2] & 0xFFFFFFFF:#x}")
+        if pc == 0x740C:
+            # Round 26d: WBA path-A emit forensics — the stop fires
+            # right after write#1 (the 0x7408 callr) and before the
+            # word0/width0 stack load: r1/r2 = write#1's args, r3 =
+            # width0, r19 = bands, r16 = the emit fn, r17 = handleA,
+            # stack[r29+0..0x10] = the GolombRiceEncode output
+            # [word0, width0, word1, width1].
+            r29v = (w[29] if len(w) > 29 else 0) & 0xFFFFFFFF
+            st = memread(r29v, 16) if r29v else None
+            print(f"   WBA@740c: r1={r1 & 0xFFFFFFFF:#x} "
+                  f"r2={w[2] & 0xFFFFFFFF:#x} "
+                  f"r3={w[3] & 0xFFFFFFFF:#x} "
+                  f"r16={w[16] & 0xFFFFFFFF:#x} "
+                  f"r17={w[17] & 0xFFFFFFFF:#x} "
+                  f"bands={w[19] & 0xFFFFFFFF:#x} r29={r29v:#x}")
+            if st:
+                print(f"   WBA stack: {words_hex(st, 4)}")
         if pc == 0xB210:
             r1v = r1 & 0xFFFFFFFF
             kb = memread(r1v, 80)

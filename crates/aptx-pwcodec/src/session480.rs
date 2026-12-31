@@ -97,8 +97,13 @@ pub struct CodecSession480 {
     /// Packets emitted so far.
     packets: u64,
     // The route-invariant inputs (the operating point's captures).
-    gates: [i32; 2],
-    strats: [u8; 2],
+    // Round 26c/26d: the PredictorInfo words are PER DRIVE (the
+    // vendor's 0xb210 captures: drive#1 gates=[2,0] strats=2
+    // w2324=[1,2]; drive#2 gates=[0x10,0] strats=7 w2324=[1,9]).
+    gates: [[i32; 2]; 2],
+    strats: [[u8; 2]; 2],
+    w2324s: [[i32; 2]; 2],
+    cnts: [(i32, i32); 2],
     sym: [u8; 2],
     table: [i32; 1],
     chunk_table: [(i32, i32); OP_CHUNK_TABLE_LEN],
@@ -123,8 +128,10 @@ impl CodecSession480 {
             fill: 0,
             queue: Vec::new(),
             packets: 0,
-            gates: [0x10, 0],
-            strats: [1, 0],
+            gates: [[2, 0], [0x10, 0]],
+            strats: [[2, 0], [7, 0]],
+            w2324s: [[1, 2], [1, 9]],
+            cnts: [(9, 255), (9, 0)],
             sym: [0, 0],
             table: [0x10],
             chunk_table: [(0, 1); OP_CHUNK_TABLE_LEN],
@@ -192,20 +199,26 @@ impl CodecSession480 {
             fts: [0x11, 0x10],
             type_byte: 0,
             h29c8: 0x1E0,
-            fields: [0x11, 0x10],
+            // Round 26d: drive#1's WBA input = 0 (the oracle's split
+            // packet at 0x73f4 makes the 0x73fc memw read the fresh
+            // r0 = the stack — stack+0x22f4 reads zero on all six
+            // captured WBA calls); drive#2's field-write input =
+            // gates[0] = 0x10.
+            fields: [0, 0x10],
             bands: 1,
             count: 480,
             stride: 1,
             codes: [mats.call1, mats.call2],
-            gates: &self.gates,
-            strats: &self.strats,
+            gates: [&self.gates[0], &self.gates[1]],
+            strats: [&self.strats[0], &self.strats[1]],
+            w2324s: [&self.w2324s[0], &self.w2324s[1]],
             sym: &self.sym,
             table: &self.table,
             recs: &recs,
             chunk_table: &self.chunk_table,
             m22d4: 0,
             m22d8: 0,
-            cnts: [(0, 0), (0, 0)],
+            cnts: self.cnts,
         };
         let run = self
             .pz

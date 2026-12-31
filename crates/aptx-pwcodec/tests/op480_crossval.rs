@@ -163,8 +163,26 @@ fn run_one_frame(
     let call2: Vec<i32> = mats.call2.to_vec();
     let raw: Vec<i32> = front.code_window().to_vec();
 
-    let gates = [0x10i32, 0];
-    let strats = [1u8, 0];
+    // Round 26c/26d: the per-drive PredictorInfo + WBA/field inputs
+    // from the vendor captures at 0xb210 (drive#1: gates=[2,0]
+    // strats=2 w2324=[1,2] cnt=9 w22dc=0xff; drive#2: gates=[0x10,0]
+    // strats=7 w2324=[1,9] cnt=9 w22dc=0). predictor_info then emits
+    // the vendor's 7-bit "0100010" (drive#1) / 6-bit "010000"
+    // (drive#2) pred header.
+    let gates = [[2i32, 0], [0x10, 0]];
+    let strats = [[2u8, 0], [7, 0]];
+    let w2324s = [[1i32, 2], [1, 9]];
+    // The WBA encode input (drive#1) / the field-write input
+    // (drive#2) — the vendor's [C+0x22f4] word AT THE CONSUMING
+    // MOMENT: drive#2 reads gates[0] = 0x10 directly (b420), but
+    // drive#1's WBA reads the input through the 0x73fc packet the
+    // oracle's bit-15 flip at 0x73f4 split — the memw lands on the
+    // FRESH r0 = r29 (the stack), and stack+0x22f4 reads ZERO (the
+    // 0x7400 capture: r1=0 on all six WBA calls). encode(0,2,1) =
+    // (1,1)+(0,3) = "1000" — the four WBA bits the frame-0 stream
+    // carries (data[0] = c8 = carry 1100 + "1000", the 0xb458 acc
+    // fresh-state confirms the 4-bit width).
+    let fields = [0i32, 0x10];
     let sym = [0u8, 0];
     let table = [0x10i32];
     let chunk_table = [(0i32, 1i32); OP_CHUNK_TABLE_LEN];
@@ -184,20 +202,21 @@ fn run_one_frame(
         fts: [0x11, 0x10],
         type_byte: 0,
         h29c8: 0x1E0,
-        fields: [0x11, 0x10],
+        fields,
         bands: 1,
         count: 480,
         stride: 1,
         codes: [mats.call1, mats.call2],
-        gates: &gates,
-        strats: &strats,
+        gates: [&gates[0], &gates[1]],
+        strats: [&strats[0], &strats[1]],
+        w2324s: [&w2324s[0], &w2324s[1]],
         sym: &sym,
         table: &table,
         recs: &recs,
         chunk_table: &chunk_table,
         m22d4: 0,
         m22d8: 0,
-        cnts: [(0, 0), (0, 0)],
+        cnts: [(9, 255), (9, 0)],
     };
     let run = pz.run_frame(&inp).expect("packetizer frame");
     // Round 26: the mirror's per-block Rice k — compared against the
@@ -240,8 +259,18 @@ fn run_one_frame(
     );
     eprintln!("data[0:24] = {:02x?}", &pz.data[..24]);
     eprintln!("d1 pred_ops = {:?}", run.d1.pred_ops_dbg);
-    eprintln!("d1 gw_ops   = {:?}", &run.d1.gw_ops_dbg[..8]);
+    eprintln!("d1 gw_ops   = {:?}", &run.d1.gw_ops_dbg[..128]);
     eprintln!("d2 pred_ops = {:?}", run.d2.pred_ops_dbg);
+    // Round 26c: the mid-frame snapshots — the packed stream as drive#1
+    // wrote it + what Wr2Pkt#1 moved.
+    eprintln!("begain carry = {:?}", run.carry);
+    eprintln!("dbg d1 data[0:16]  = {:02x?}", &pz.dbg_d1_data[..16]);
+    eprintln!(
+        "dbg d1 composer: acc={:#04x} bitpos={} write={}",
+        pz.dbg_d1_acc, pz.dbg_d1_bitpos, pz.dbg_d1_write
+    );
+    eprintln!("dbg w1 enc[0:16]   = {:02x?}", &pz.dbg_w1_enc[..16]);
+    eprintln!("dbg w1 write_off   = {}", pz.dbg_w1_write_off);
     let packet = pz.packet(run.packet_len).to_vec();
     (packet, call1, call2, raw)
 }

@@ -235,7 +235,7 @@ pub struct GriceC10DriveReport {
     pub pred_ops_dbg: [(i32, i32); 8],
     /// Round 26c forensics: the first 12 GRiceWrite ops (value,
     /// width) — the length field + the leading Rice writes.
-    pub gw_ops_dbg: [(i32, i32); 12],
+    pub gw_ops_dbg: [(i32, i32); 128],
     /// The chunk-size field `(value, width)` written to handleA.
     pub chunk: (i32, i32),
     /// PredictorInfo writes emitted.
@@ -480,8 +480,15 @@ pub fn grice_c10_drive(
     let acc = inp.acc.wrapping_add(u1.wrapping_sub(u4) as i64);
     inp.acc = acc;
 
-    // b4bc: PointerUpdate(handleA) — buf[8..12] = write − *buf.
-    inp.handle_a.pointer_update(inp.buf_a);
+    // b4bc: PointerUpdate(handleA). In the REAL runs `handle[0x1c]` is
+    // the composer's desc struct (C+0x2264), so the vendor's
+    // `*(handle[0x1c]+8) = write − *handle[0x1c]` store lands at
+    // `desc.write_off` — the data buffer is never touched (the raw
+    // `pointer_update(buf)` variant, valid only for the validator
+    // fixtures where the buf head doubles as the header, stomped
+    // `data[8..12]` with `write − buf[0..4]` — the Rice-window
+    // [10-13] corruption: 86 cb b1 b6 = the LE delta, byte-exact).
+    inp.handle_a.pointer_update_desc();
 
     Ok(GriceC10DriveReport {
         u1,
@@ -508,8 +515,8 @@ pub fn grice_c10_drive(
             d
         },
         gw_ops_dbg: {
-            let mut d = [(0i32, 0i32); 12];
-            for (slot, op) in d.iter_mut().zip(inp.gw_ops[..gw_writes.min(12)].iter()) {
+            let mut d = [(0i32, 0i32); 128];
+            for (slot, op) in d.iter_mut().zip(inp.gw_ops[..gw_writes.min(128)].iter()) {
                 *slot = (op.value, op.width);
             }
             d
@@ -642,8 +649,11 @@ mod tests {
 
     // The six vendor fixtures (tools/validate_gricec10drive, run under
     // qemu against the REAL sub-functions). Shared expectations:
-    // handleA base 0x1000 ↔ vendor BUFA; the vendor's PointerUpdate
-    // header word = buf[0..4], delta at buf[8..12].
+    // handleA base 0x1000 ↔ vendor BUFA. The validator's PointerUpdate
+    // stored its delta at buf[8..12] (the buf head doubling as the
+    // header); the REAL runs store it at desc.write_off — the drive
+    // models the real-run semantics (round 26d: the raw-buf stomp was
+    // the Rice-window [10-13] corruption).
 
     #[test]
     fn vendor_case_a() {
@@ -696,9 +706,13 @@ mod tests {
         assert_eq!(buf[0], 4);
         assert_eq!(acc_d, 11);
         assert_eq!(cnt, 2);
-        // PointerUpdate: delta = write − *buf = (BASE_A+1) − 4.
-        let delta = i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        assert_eq!(delta, BASE_A + 1 - 4);
+        // b4bc PointerUpdate (REAL-run semantics): handle[0x1c] = the
+        // desc → the store lands at desc.write_off = write − desc.base
+        // (= woff); the data buffer is never touched. (The old raw-buf
+        // model wrote the validator's delta at buf[8..12] — that stomp
+        // was the Rice-window [10-13] corruption in the real runs.)
+        assert_eq!(handle_a.desc.write_off, woff);
+        assert_eq!(i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]), 0);
     }
 
     #[test]
@@ -748,8 +762,10 @@ mod tests {
         assert_eq!(buf[0], 2);
         assert_eq!(acc_d, 13);
         assert_eq!(cnt, 16);
-        let delta = i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        assert_eq!(delta, BASE_A + 1 - 2);
+        // b4bc PointerUpdate: desc.write_off = write − desc.base; buf
+        // untouched (see vendor_case_a).
+        assert_eq!(handle_a.desc.write_off, woff);
+        assert_eq!(i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]), 0);
     }
 
     #[test]
@@ -797,9 +813,10 @@ mod tests {
         assert_eq!(buf[0], 0);
         assert_eq!(acc_d, 6);
         assert_eq!(cnt, 0);
-        // header = 0 → delta = write − 0 = BASE_A (no drain).
-        let delta = i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        assert_eq!(delta, BASE_A);
+        // b4bc PointerUpdate: desc.write_off = write − desc.base; buf
+        // untouched (see vendor_case_a).
+        assert_eq!(handle_a.desc.write_off, woff);
+        assert_eq!(i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]), 0);
     }
 
     #[test]
@@ -891,8 +908,10 @@ mod tests {
         assert_eq!(buf[0], 0x21);
         assert_eq!(acc_d, 8);
         assert_eq!(cnt, 2);
-        let delta = i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        assert_eq!(delta, BASE_A + 1 - 0x21);
+        // b4bc PointerUpdate: desc.write_off = write − desc.base; buf
+        // untouched (see vendor_case_a).
+        assert_eq!(handle_a.desc.write_off, woff);
+        assert_eq!(i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]), 0);
     }
 
     #[test]
@@ -938,9 +957,10 @@ mod tests {
         assert_eq!((acc, bp, woff), (0x80, 5, 0));
         assert_eq!(acc_d, 3);
         assert_eq!(cnt, 0);
-        // header = 0 → delta = write = BASE_A.
-        let delta = i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        assert_eq!(delta, BASE_A);
+        // b4bc PointerUpdate: desc.write_off = write − desc.base; buf
+        // untouched (see vendor_case_a).
+        assert_eq!(handle_a.desc.write_off, woff);
+        assert_eq!(i32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]), 0);
     }
 
     #[test]

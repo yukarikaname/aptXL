@@ -103,7 +103,7 @@ fn skipped_drive_report() -> GriceC10DriveReport {
         },
         k_bytes: [0; 16],
         pred_ops_dbg: [(0, 0); 8],
-        gw_ops_dbg: [(0, 0); 12],
+        gw_ops_dbg: [(0, 0); 128],
         chunk: (0, 0),
         pred_writes: 0,
         gw_writes: 0,
@@ -1625,10 +1625,11 @@ mod tests {
     use crate::predictorinfo::{PredInfoInputs, PredInfoOp};
     use crate::quant::QuantTables;
 
-    // The vendor's caseG3 fixture base (BUFA = 0x1F000). The PointerUpdate
-    // delta word embeds the ABSOLUTE write pointer (delta = write − buf[0..4],
-    // stored at buf[8..12]), so matching the vendor's delta bytes requires the
-    // same base; every other observable is offset-relative and base-independent.
+    // The vendor's caseG3 fixture base (BUFA = 0x1F000). The old
+    // PointerUpdate delta word (write − buf[0..4] at buf[8..12]) embedded
+    // the ABSOLUTE write pointer; the real-run store (desc.write_off =
+    // write − desc.base) is offset-relative, so nothing observable is
+    // base-dependent anymore — the base is kept for fixture fidelity.
     const BASE_A: i32 = 0x1F000;
     const PREFILL: i32 = 0x5a5a_5a5a;
 
@@ -3766,11 +3767,14 @@ mod tests {
         assert_eq!(ha.bitpos, 2, "post-drive bitpos (vendor: 2)");
         // Round 16w FULL parity — the vendor's ENTIRE 12-byte caseG3
         // readback (workbuf_probe): front 00, the seven visible GW bytes
-        // 04 21 c2 10 84 02 49, then the PointerUpdate delta word
-        // 09 ec e0 3d at BUFA[8..12]. The 8th GW byte (0x24) flushed
-        // during the drive and was overwritten by delta = write −
-        // buf[0..4] (16r/16w); BASE_A = 0x1F000 matches the vendor
-        // fixture base so the absolute-pointer delta matches bit-for-bit.
+        // 04 21 c2 10 84 02 49, then the 8th GW byte 0x24 (flushed
+        // during the drive) and three unwritten zeros. Round 16r/16w's
+        // old capture showed the PointerUpdate delta word 09 ec e0 3d at
+        // BUFA[8..12] — that was the VALIDATOR's raw-buf store (the buf
+        // head doubling as the header); the real runs store the delta at
+        // desc.write_off and never touch the buffer (round 26d — the
+        // stomp was the Rice-window [10-13] corruption), so byte 8 keeps
+        // its true GW value 0x24.
         // The 16s/16u/16w gdbstub rounds proved GRiceWrite's arg1 is the
         // EntropySearch output buffer (GRice_C10's r29+0x10 stack local,
         // passed by the b49c delay slot), so k = local[0xd+g] = the
@@ -3780,13 +3784,13 @@ mod tests {
         // Rice suffix width (k+1: 1→2) and the first symbol's unary
         // (17→9).
         let vendor12 = [
-            0x00u8, 0x04, 0x21, 0xc2, 0x10, 0x84, 0x02, 0x49, 0x09, 0xec, 0xe0, 0x3d,
+            0x00u8, 0x04, 0x21, 0xc2, 0x10, 0x84, 0x02, 0x49, 0x24, 0x00, 0x00, 0x00,
         ];
         for (i, v) in vendor12.iter().enumerate() {
             assert_eq!(ba[i], *v, "readback byte {i} vs vendor caseG3");
         }
         // Flush semantics (separate check, AFTER the readback parity —
-        // draining the pending acc overwrites delta byte 1, exactly the
+        // draining the pending acc lands at byte 9, exactly the
         // vendor's post-flush behaviour).
         let flushed = ha.flush(ba);
         assert_eq!(flushed, 10);

@@ -86,10 +86,16 @@ pub struct Op480FrameInputs<'a> {
     pub stride: i32,
     /// The code matrices (the two halves; each ≥ count words).
     pub codes: [&'a [i32]; 2],
-    /// The pred gate table.
-    pub gates: &'a [i32],
-    /// The strategy bytes.
-    pub strats: &'a [u8],
+    /// The pred gate tables, PER DRIVE (the vendor's C+0x22f4 words at
+    /// each drive's GRice_C10 — the round-26c 0xb210 captures:
+    /// drive#1 = [2,0], drive#2 = [0x10,0]).
+    pub gates: [&'a [i32]; 2],
+    /// The strategy bytes, PER DRIVE (C+0x231c: drive#1 = 2,
+    /// drive#2 = 7).
+    pub strats: [&'a [u8]; 2],
+    /// The per-band words, PER DRIVE (C+0x2324: drive#1 = [1,2],
+    /// drive#2 = [1,9]).
+    pub w2324s: [&'a [i32]; 2],
     /// The symbol bytes.
     pub sym: &'a [u8],
     /// The Rice table.
@@ -164,6 +170,17 @@ pub struct Op480Packetizer {
     smp2a18: i64,
     /// Frames run.
     frames: u32,
+    /// Round 26c forensics: the data buffer + composer handle state
+    /// snapshotted right after drive#1 (BEFORE Wr2Pkt#1) — the packed
+    /// preamble+Rice stream as the drive wrote it.
+    pub dbg_d1_data: [u8; 32],
+    pub dbg_d1_acc: u8,
+    pub dbg_d1_bitpos: u8,
+    pub dbg_d1_write: i32,
+    /// Round 26c forensics: the enc head right after Wr2Pkt#1 — what
+    /// the move actually copied.
+    pub dbg_w1_enc: [u8; 16],
+    pub dbg_w1_write_off: i32,
 }
 
 impl Op480Packetizer {
@@ -194,6 +211,12 @@ impl Op480Packetizer {
             acc2a10: 0,
             smp2a18: 0,
             frames: 0,
+            dbg_d1_data: [0; 32],
+            dbg_d1_acc: 0,
+            dbg_d1_bitpos: 0,
+            dbg_d1_write: 0,
+            dbg_w1_enc: [0; 16],
+            dbg_w1_write_off: 0,
         }
     }
 
@@ -277,6 +300,15 @@ impl Op480Packetizer {
         let d1 = self.drive(inp, 0)?;
         self.sync_ledger(&d1);
         self.wo_sync();
+        // Round 26c forensics: the data + composer state right after
+        // drive#1 (before the move).
+        {
+            let n = 32.min(self.data.len());
+            self.dbg_d1_data[..n].copy_from_slice(&self.data[..n]);
+            self.dbg_d1_acc = self.composer.acc;
+            self.dbg_d1_bitpos = self.composer.bitpos;
+            self.dbg_d1_write = self.composer.write;
+        }
         let out1 = framer_wr2pkt(
             inp.gate,
             inp.c29fc,
@@ -286,6 +318,12 @@ impl Op480Packetizer {
             &mut self.enc,
             &mut self.data,
         );
+        // Round 26c forensics: the enc head after the move.
+        {
+            let n = 16.min(self.enc.len());
+            self.dbg_w1_enc[..n].copy_from_slice(&self.enc[..n]);
+            self.dbg_w1_write_off = self.framer_desc.write_off;
+        }
         self.composer.read = out1.c2290;
         self.composer.write = out1.c2294;
         let ola = ola_header(self.composer.acc & 0x7f);
@@ -384,9 +422,9 @@ impl Op480Packetizer {
                 m22d4: inp.m22d4,
                 m22d8: inp.m22d8,
                 w22dc,
-                gates: inp.gates,
-                strats: inp.strats,
-                w2324: &[],
+                gates: inp.gates[idx],
+                strats: inp.strats[idx],
+                w2324: inp.w2324s[idx],
                 recs: inp.recs,
             },
             pred_ops: &mut pred_ops,
@@ -449,8 +487,12 @@ mod tests {
             count: 480,
             stride: 1,
             codes,
-            gates,
-            strats,
+            // The structural fixtures share one gate/strategy set
+            // across both drives (the per-drive vendor values live
+            // in the crossval).
+            gates: [gates, gates],
+            strats: [strats, strats],
+            w2324s: [&[], &[]],
             sym,
             table,
             recs,
@@ -612,8 +654,9 @@ mod dbg_tests {
                 count: 480,
                 stride: 1,
                 codes: [&code_a, &code_b],
-                gates: &gates,
-                strats: &strats,
+                gates: [&gates, &gates],
+                strats: [&strats, &strats],
+                w2324s: [&[], &[]],
                 sym: &sym,
                 table: &table,
                 recs: &recs,
