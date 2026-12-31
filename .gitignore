@@ -30,6 +30,10 @@ vendor-libs/
 payload.bin
 *.img
 
+# Vendor reverse-engineering ledger (owner directive 2026-12-31: keep
+# out of the repo — RE notes/addresses/captures stay local only).
+tools/qemu-oracle/README.md
+
 # Persistent scratch (traces, logs, disassembly dumps) — never commit
 .scratch/
 
