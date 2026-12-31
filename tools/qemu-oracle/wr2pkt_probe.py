@@ -581,6 +581,17 @@ def run(s, proc, max_stops, bps=None):
                       f"bitpos={hacc[1] & 0xff} "
                       f"read={hacc[2] & 0xffffffff:#x} "
                       f"write={hacc[3] & 0xffffffff:#x}")
+        if pc == 0xB430:
+            # Round 26e: the ft=0x10 field-write call — r0 = handleA,
+            # r1 = value, r2 = width (the drive#2 prologue bits).
+            print(f"   FIELD@b430: r0={r0 & 0xFFFFFFFF:#x} "
+                  f"r1={r1 & 0xFFFFFFFF:#x} "
+                  f"r2={w[2] & 0xFFFFFFFF:#x}")
+        if pc == 0xB460:
+            # Round 26e: the WriteUExGR call — r1 = the UE value
+            # (0 or max_k — the stale-register question).
+            print(f"   UE@b460: r0={r0 & 0xFFFFFFFF:#x} "
+                  f"r1={r1 & 0xFFFFFFFF:#x}")
         if pc == 0x73D4 or pc == 0x7420:
             # Round 26d: WBA entry / path-B entry — r0 = composer,
             # bands = memw(r0+4), the path-A input = memw(r0+0x22f4),

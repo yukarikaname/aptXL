@@ -326,7 +326,13 @@ impl Op480Packetizer {
         }
         self.composer.read = out1.c2290;
         self.composer.write = out1.c2294;
-        let ola = ola_header(self.composer.acc & 0x7f);
+        // The park (round 26e): AxFramerWrOLAHdr (0x7280) =
+        // BitWr_Write(handleA, memub(handleA+3) & 0x7f, 8) — the kind
+        // byte is handle word0's byte 3 (the mailbox, structurally
+        // ZERO), NOT the acc (the old `acc & 0x7f` fed the parked
+        // drive#1 acc 0x50 into the stream — the drive#2 header
+        // 52 80 vs the vendor's 50 00).
+        let ola = ola_header(((self.composer.word0 >> 24) & 0xff) as u8);
         self.composer
             .bitwr_write(&mut self.data, ola.value as u32, ola.width as u32);
 

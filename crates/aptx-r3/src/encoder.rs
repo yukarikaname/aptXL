@@ -258,8 +258,10 @@ impl SteadyFrameEncoder {
         self.composer.write = out1.c2294;
 
         // --- 5. The park: the WrOLAHdr 8-bit write — the kind byte is
-        // handleA[3] & 0x7f (the parked acc; capture: 0). ---
-        let ola = ola_header(self.composer.acc & 0x7f);
+        // handleA[3] & 0x7f (the mailbox word0's byte 3; capture: 0 —
+        // round 26e: the old `acc & 0x7f` fed the parked acc into the
+        // stream, the drive#2 header 52 80 vs the vendor's 50 00). ---
+        let ola = ola_header(((self.composer.word0 >> 24) & 0xff) as u8);
         self.composer
             .bitwr_write(&mut self.data, ola.value as u32, ola.width as u32);
 
