@@ -432,6 +432,13 @@ def run(s, proc, max_stops, bps=None):
                   f"acc5={w[1] & 0xffffffff:08x}_{w[0] & 0xffffffff:08x}")
             # Round 26h cont.15: the quantiser state at the quantise
             # instant — WS_STATE(0x44000)+0x26c4 = (l, scale, ctx8).
+            r2v = w[2] & 0xFFFFFFFF if len(w) > 2 else 0
+            cnt = memread(r2v + 4, 4) if 0x2F000 <= r2v < 0x62000 else None
+            smp_p = memread(r2v, 4) if 0x2F000 <= r2v < 0x62000 else None
+            if cnt:
+                print(f"   R3Q hnd: count={cnt[0] & 0xffffffff:#x} "
+                      f"smp_ptr={smp_p[0] & 0xffffffff:#x}"
+                      if smp_p else f"   R3Q hnd: count={cnt[0] & 0xffffffff:#x}")
             qst = memread(0x466C4, 12)
             if qst and len(qst) >= 3:
                 print(f"   R3Q state: l={qst[0] & 0xffffffff:#x} "
