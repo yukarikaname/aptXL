@@ -199,7 +199,12 @@ def main():
                             # write's target: word0/bitoff/acc/bitpos/
                             # read/write/spare/desc. The pre-occupy acc
                             # lives HERE, not at the composer handle.
-                            (0x47338, 0x20)]
+                            (0x47338, 0x20),
+                            # Round 26h cont.13: the quantiser state
+                            # (WS_STATE=0x44000) +0x26c0..0x26e8 — the
+                            # (l, scale, ctx8) triple at +0x26c8 = the
+                            # record seed (244, 8, -1) and its evolution.
+                            (0x466C0, 0x30)]
 
             def dump_mem(tag):
                 for a, ln in DUMP_REGIONS:
