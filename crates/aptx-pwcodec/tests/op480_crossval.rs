@@ -421,12 +421,24 @@ fn op480_multiframe_0_3() {
 
     // The cursor advances 2×960 = 1920 words per frame — four frames
     // need 7680 ring words (the frame-0 fixture's 3840 covers two).
-    // Slot 0 = the 480 ramp words; the later slots read ZEROS (the
-    // vendor's f1-f3 code heads are the carried-state uniform 1s —
-    // the mirror's zero-sample fb output is the close family).
+    // EXPERIMENT-26h (ledger cont.2/7): the vendor-faithful slot1920
+    // fixture — the oracle plants a 480-word ramp in EACH frame's slot
+    // (c4_probe pcm_q), and the R3Q captures show the vendor's f1-f3
+    // sample rows are RAMP-based (the cm= C+0x60 head is the ramp at
+    // every frame). The stride-2 pump reads 240 ramp + 240 zeros per
+    // call-0. The old fixture (ramp only in words 0..480) fed f1+ ZERO
+    // samples — the wrong input; the alternating-family f1 row was
+    // this artifact, not the carried-state effect.
     const MF_RING: usize = 7680;
     let ring: Vec<i32> = (0..MF_RING as i32)
-        .map(|k| if k < 480 { k.wrapping_mul(RAMP) } else { 0 })
+        .map(|k| {
+            let slot = k.rem_euclid(1920);
+            if slot < 480 {
+                slot.wrapping_mul(RAMP)
+            } else {
+                0
+            }
+        })
         .collect();
     front.reset_cursor();
 

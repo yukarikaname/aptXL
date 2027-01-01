@@ -281,6 +281,17 @@ pub fn ax_block_r3_fix(
             delta.delta_update(state.scale);
             update = true;
         }
+        // EXPERIMENT-26h stage 3 (ledger cont.6): DeltaState ==
+        // QuantState — the vendor's delta ops write the quantiser
+        // state (ws+0x26c8 = l/scale/ctx8) IN PLACE, so the phase-4
+        // R3Q consumes the delta-op output. The mirror keeps them as
+        // separate structs; sync the delta result into the state the
+        // phase-4 R3Q reads. (f0: neither gate fires → no sync → the
+        // state stays the record seed → the 480/480 match is safe.)
+        if warmup || update {
+            state.l = delta.d0;
+            state.scale = delta.d1;
+        }
     } else {
         // CLEAR → the 3-word record→state re-copy (0x8818-0x8830 —
         // the same record block, already landed in Phase 0a), then the

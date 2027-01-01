@@ -695,8 +695,26 @@ impl<'t> Op480Front<'t> {
     /// address. The front owns the slot cursor (2 × 960 ring words per
     /// frame — provisional pending re-capture).
     pub fn run_frame(&mut self, ring: &[i32], ring_base: i32) -> Result<Op480Products, FrontError> {
-        let ft1: u8 = if self.frames == 0 { 0x11 } else { 0x10 };
+        // EXPERIMENT-26h stage 1 (ledger cont.7): the vendor's
+        // quantise calls are ft=0x11 at EVERY frame (op480_ctlstate:
+        // all 16 R3Q entries, f0 AND f1-f3) — the f1+ k=0 call must
+        // run R3_FIX (mask 0xe → strategies 1/2/4), not strategy 9.
+        // ft1=0x11 for all frames is f0-safe (f0 k=0 was already
+        // 0x11). (The earlier ft1 experiment was reverted only because
+        // it lacked stages 2-4 — state stayed the record seed.)
+        let ft1: u8 = 0x11;
         let ft2: u8 = 0x10;
+        // EXPERIMENT-26h stage 2 (ledger cont.6): the phase-3 delta
+        // gates read c_mem[0x21c4/c8], NOT the qb fields the mode
+        // switch writes — so the gates must live in c_mem. Per-frame
+        // pattern from the op480_ctlstate captures: f0 none, f1 warmup
+        // (c8=0xff), f2+ update (c4=0xe). TEMPORARY model of the
+        // SetCfg@f1 + mode-switch timing (the faithful trigger — the
+        // CheckConfig r21==0x10 path — is the follow-up decode).
+        let gate_c4: i32 = if self.frames >= 1 { 0xe } else { 0 };
+        let gate_c8: i32 = if self.frames == 1 { 0xff } else { 0 };
+        self.c_mem[0x21C4..0x21C8].copy_from_slice(&gate_c4.to_le_bytes());
+        self.c_mem[0x21C8..0x21CC].copy_from_slice(&gate_c8.to_le_bytes());
         let mut first_plan = None;
         let mut last_report = None;
         for (k, ft) in [(0usize, ft1), (1, ft2)] {
