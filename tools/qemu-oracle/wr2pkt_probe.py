@@ -362,6 +362,9 @@ def run(s, proc, max_stops, bps=None):
             print(f"   rowA[234:246]: "
                   + " ".join(f"{w & 0xffffffff:08x}"
                              for w in roww[234:246]))
+            print(f"   rowA[30:48]: "
+                  + " ".join(f"{w & 0xffffffff:08x}"
+                             for w in roww[30:48]))
         ftb = memread(C + 0x12A5, 4)
         fw = memread(FRAMER, 8)
         print(f"   ft={ftb[0] & 0xff if ftb else -1:#04x} "
