@@ -385,6 +385,10 @@ def run(s, proc, max_stops, bps=None):
             b = fb[0] & 0xffffffff
             print(f"   framer[0:4] = {(b & 0xff):02x} {(b >> 8) & 0xff:02x} "
                   f"{(b >> 16) & 0xff:02x} {(b >> 24) & 0xff:02x}")
+        ps = memread(0x46968, 8)
+        if ps:
+            print(f"   pool_smp(0x2968)={ps[0] & 0xffffffff:#x} "
+                  f"next={ps[1] & 0xffffffff:#x}")
         mb = memread(0x44009, 4)
         mb2 = memread(0x44035, 4)
         if mb and mb2:
