@@ -307,6 +307,22 @@ def run(s, proc, max_stops, bps=None):
         # Round 26h cont.10: R3Q_ONLY — the fast path for the deep
         # 0x5020 walks (the standard per-hit dumps cost 5+ memreads;
         # at 800 stops that dominates). Only the r31==0x8010 dump runs.
+        # Round 26h cont.17: the AxR3Quantizer_Run internal search
+        # loop (the round-return 0x64f8 = the call inside the loop0
+        # [0x6478..]) — print the loop count r12 and the search state
+        # to tell a legitimate long search (r12 finite, args evolving)
+        # from a broken bound (r12 huge, args frozen). Placed BEFORE
+        # the R3Q_ONLY gate (which continue-skips non-0x8010 hits).
+        print(f'   DBG pc={pc:#x} r31={r31 & 0xffffffff:#x}')
+        if (r31 & 0xFFFFFFFF) == 0x64F8:
+            rr = w
+            r12v = rr[12] & 0xFFFFFFFF if len(rr) > 12 else 0
+            r13v = rr[13] & 0xFFFFFFFF if len(rr) > 13 else 0
+            r8v = rr[8] & 0xFFFFFFFF if len(rr) > 8 else 0
+            r5v = rr[5] & 0xFFFFFFFF if len(rr) > 5 else 0
+            print(f"   RUN loop: r12(count)={r12v:#x} r13={r13v:#x} "
+                  f"r8={r8v:#x} r5={r5v:#x} "
+                  f"acc={w[1] & 0xffffffff:08x}_{w[0] & 0xffffffff:08x}")
         if os.environ.get("R3Q_ONLY"):
             if pc == 0x5020 and (r31 & 0xFFFFFFFF) in (0x8010, 0x8014):
                 pass  # fall through to the 0x5020 block below
