@@ -348,6 +348,17 @@ def run(s, proc, max_stops, bps=None):
               f"type={extra[1] & 0xff if len(extra) > 1 else -1:#x} "
               f"c29fc={extra[2] & 0xff if len(extra) > 2 else -1:#x} "
               f"gate={extra[3] & 0xff if len(extra) > 3 else -1:#x}")
+        # Round 26h cont.51: the AxFramerSetCfg-entry dump (0x7328 —
+        # the real body; the r0 = the framer handle, the r1 = the
+        # mode!) — the framer bytes + the mode copies per hit.
+        if pc == 0x7328:
+            fb = memread(C, 8)
+            if fb:
+                b = fb[0] & 0xffffffff
+                print(f"   FSCfg: framer[0:4]={(b & 0xff):02x}"
+                      f"{(b >> 8) & 0xff:02x}{(b >> 16) & 0xff:02x}"
+                      f"{(b >> 24) & 0xff:02x} r1(mode)="
+                      f"{w[1] & 0xffffffff:#x}")
         # The Begain-entry fields (meaningful at the 0x6f30 hits): ft
         # (C+0x12a5) + the framer[0x0..0x8] window (the gate bytes +
         # framer[4]) — the long-path carry mirror needs the exact
