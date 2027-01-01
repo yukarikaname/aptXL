@@ -614,7 +614,16 @@ impl<'t> Op480Front<'t> {
             delta: DeltaState::default(),
             state: QuantState { l: 0, scale: 0 },
             stats: BandStats::default(),
-            coef: [0; 1],
+            // EXPERIMENT-26h stage 4a (ledger cont.8): the row
+            // producer's predictor tap. AxBlockR3Q (0x7ee8) MACs
+            // coef[n-1-k]·hist[k] with n = desc[2c] (call-B: n=1) and
+            // the Q27 convergent round — the coef pointer is
+            // desc[0x38] = 0xf218, CONSTANT across frames (op480_
+            // histcoef2: f0/f1/f2 call-B all [8,0,16,-8,24,-24,8,0]).
+            // Tap 0 = 8. f0-safe: the Q27 round divides by 2^27, and
+            // the f0 recons are O(10^2) — round(8·recon/2^27) = 0, so
+            // the f0 row is unchanged (pred stays 0).
+            coef: [8; 1],
             samples: [0; 512],
             codes: [0; 512],
             cm_shifted: [0; 512],
