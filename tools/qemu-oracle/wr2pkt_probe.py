@@ -398,6 +398,13 @@ def run(s, proc, max_stops, bps=None):
             print(f"   R3Q@round: ws(r16)={r16v:#x} r24={r24v:#x} "
                   f"r27(row)={r27v:#x} r25(desc)={r25v:#x} "
                   f"acc5={w[1] & 0xffffffff:08x}_{w[0] & 0xffffffff:08x}")
+            # Round 26h cont.15: the quantiser state at the quantise
+            # instant — WS_STATE(0x44000)+0x26c4 = (l, scale, ctx8).
+            qst = memread(0x466C4, 12)
+            if qst and len(qst) >= 3:
+                print(f"   R3Q state: l={qst[0] & 0xffffffff:#x} "
+                      f"scale={qst[1] & 0xffffffff:#x} "
+                      f"ctx8={qst[2] & 0xffffffff:#x}")
             if 0x2F000 <= r24v < 0x62000:
                 sv = memread(r24v, 4)
                 print(f"   R3Q sample@{r24v:#x} = "
