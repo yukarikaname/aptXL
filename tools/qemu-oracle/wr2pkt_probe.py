@@ -49,7 +49,7 @@ _ARGV = list(sys.argv)
 # c4_probe import (it reads the knobs at import time).
 for k, v in [("C4_INIT6", "1"), ("C4_PRESETCFG", "1"), ("C4_S34", "1"),
              ("C4_POOL", "85"), ("C4_R23", "1"), ("C4_PROFILE", "7"),
-             ("C4_COMP", "8"), ("C4_COMP2", "8"), ("C4_IOPT", "1"),
+             ("C4_COMP", "8"), ("C4_COMP2", "-5"), ("C4_IOPT", "1"),
              ("C4_NFRAMES", "4"), ("C4_SETBUF", "1"), ("C4_RESTORE", "1"),
              ("C4_SLEEP", "30")]:
     os.environ.setdefault(k, v)
@@ -946,7 +946,9 @@ def run(s, proc, max_stops, bps=None):
         wv = memread(addr, 4)
         cur = wv[0] & 0xFFFFFFFF if wv else None
         tag = "OK" if (orig is None or cur == orig) else "PATCHED!"
-        print(f"   {addr:#x}: {cur:#010x} (so={orig and f'{orig:#010x}'}) {tag}")
+        so_s = "n/a" if orig is None else f"{orig:#010x}"
+        cur_s = "unreadable" if cur is None else f"{cur:#010x}"
+        print(f"   {addr:#x}: {cur_s} (so={so_s}) {tag}")
     # Round 26h cont.11: the FULL-IMAGE diff — read the guest's code
     # region back and compare against the freshly-built flat image.
     # The stale-write quirk corrupts guest CODE at runtime (0x8f00
@@ -976,6 +978,15 @@ def run(s, proc, max_stops, bps=None):
         print(f"   imgdiff total (capped 40): {diffs}")
     except Exception as e:
         print(f"   imgdiff skipped: {e}")
+    # Round 26h cont.21: the ROW dumps — the real flow's row producer
+    # writes wsB-based rows (the capture: r16=0x38040, r27=0x39070 =
+    # ws+0x1030). Read the row head + tail for the final-frame check.
+    for nm, a in (("rowB", 0x39070), ("rowA", 0x3B7D0)):
+        rw = memread(a, 256)
+        if rw:
+            print(f"   {nm}@{a:#x} [0:16]: {words_hex(rw, 16)}")
+            print(f"   {nm} [240:248]: "
+                  + " ".join(f"{w & 0xffffffff:08x}" for w in rw[240:248]))
     # final state: ENC_OUT + the per-frame field blocks (OUT0/B.wp/
     # data0 per frame at R+0x40+i*0x30) — the same words c4_probe
     # prints, for correlating the hit sequence with the frames.
