@@ -1031,6 +1031,12 @@ def run(s, proc, max_stops, bps=None):
     # Round 26h cont.29: the bitpool state — state+0x54 = the pool
     # (the BitPoolAdjust output), state+0x44 = the numerator, state+4
     # = the bitrate, state+0x70 = the pool-derived mode (85 -> 0x11).
+    fw = memread(C, 8)
+    if fw:
+        b = fw[0] & 0xffffffff
+        print(f"   framer_final[0:4] = {(b & 0xff):02x} "
+              f"{(b >> 8) & 0xff:02x} {(b >> 16) & 0xff:02x} "
+              f"{(b >> 24) & 0xff:02x}")
     for nm, a in (("pool(0x54)", 0x44054), ("num(0x44)", 0x44044),
                   ("rate(4)", 0x44004), ("p70", 0x44070)):
         wv = memread(a, 4)
