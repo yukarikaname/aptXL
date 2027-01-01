@@ -313,16 +313,19 @@ def run(s, proc, max_stops, bps=None):
         # to tell a legitimate long search (r12 finite, args evolving)
         # from a broken bound (r12 huge, args frozen). Placed BEFORE
         # the R3Q_ONLY gate (which continue-skips non-0x8010 hits).
-        print(f'   DBG pc={pc:#x} r31={r31 & 0xffffffff:#x}')
         if (r31 & 0xFFFFFFFF) == 0x64F8:
             rr = w
             r12v = rr[12] & 0xFFFFFFFF if len(rr) > 12 else 0
             r13v = rr[13] & 0xFFFFFFFF if len(rr) > 13 else 0
             r8v = rr[8] & 0xFFFFFFFF if len(rr) > 8 else 0
             r5v = rr[5] & 0xFFFFFFFF if len(rr) > 5 else 0
-            print(f"   RUN loop: r12(count)={r12v:#x} r13={r13v:#x} "
-                  f"r8={r8v:#x} r5={r5v:#x} "
-                  f"acc={w[1] & 0xffffffff:08x}_{w[0] & 0xffffffff:08x}")
+            r2v = rr[2] & 0xFFFFFFFF if len(rr) > 2 else 0
+            r24v = rr[24] & 0xFFFFFFFF if len(rr) > 24 else 0
+            sv = memread(r24v, 4) if 0x2F000 <= r24v < 0x62000 else None
+            print(f"   RUN loop: r12={r12v:#x} r2={r2v:#x} "
+                  f"r24(smp)={r24v:#x}"
+                  + (f" val={sv[0] & 0xffffffff:#x}" if sv else "")
+                  + f" acc={w[1] & 0xffffffff:08x}_{w[0] & 0xffffffff:08x}")
         if os.environ.get("R3Q_ONLY"):
             if pc == 0x5020 and (r31 & 0xFFFFFFFF) in (0x8010, 0x8014):
                 pass  # fall through to the 0x5020 block below
