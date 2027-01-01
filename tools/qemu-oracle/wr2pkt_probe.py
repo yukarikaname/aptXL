@@ -1003,6 +1003,15 @@ def run(s, proc, max_stops, bps=None):
         pw = memread(a, ln)
         if pw:
             print(f"   {nm}@{a:#x}: {words_hex(pw, 16)}")
+    # Round 26h cont.25: the FULL output region — 0x5e000..0x5f800
+    # (1536 bytes = the 3 buffers) as one hex line set for the offline
+    # byte-diff against .scratch/vendor_f*_enc.bin.
+    full = memread(0x5E000, 0x1800)
+    if full:
+        for i in range(0, len(full), 16):
+            print(f"   OUT+{i * 4:#05x}: "
+                  + " ".join(f"{w & 0xffffffff:08x}"
+                             for w in full[i:i + 16]))
     for nm, a in (("rowB", 0x39070), ("rowA", 0x3B7D0)):
         rw = memread(a, 256)
         if rw:
