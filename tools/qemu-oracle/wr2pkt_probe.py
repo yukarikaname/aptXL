@@ -1047,7 +1047,8 @@ def run(s, proc, max_stops, bps=None):
                              for w in tbl[i:i + 32]))
     for nm, a in (("pool(0x54)", 0x44054), ("num(0x44)", 0x44044),
                   ("rate(4)", 0x44004), ("p70", 0x44070),
-                  ("s3c(0x3c)", 0x4403C), ("s38", 0x44038)):
+                  ("s3c(0x3c)", 0x4403C), ("s38", 0x44038),
+                  ("mode2(9)", 0x44009), ("mode1(0x35)", 0x44035)):
         wv = memread(a, 4)
         print(f"   {nm} = {wv[0] & 0xffffffff:#x}" if wv
               else f"   {nm} = unreadable")
