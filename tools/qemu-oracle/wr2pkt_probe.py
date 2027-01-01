@@ -280,6 +280,14 @@ def run(s, proc, max_stops, bps=None):
         stops += 1
         print(f"== hit #{stops}: pc={pc:#x} r31={r31 & 0xffffffff:#x} "
               f"r0={r0 & 0xffffffff:#x} r1={r1 & 0xffffffff:#x}")
+        # Round 26h cont.10: R3Q_ONLY — the fast path for the deep
+        # 0x5020 walks (the standard per-hit dumps cost 5+ memreads;
+        # at 800 stops that dominates). Only the r31==0x8010 dump runs.
+        if os.environ.get("R3Q_ONLY"):
+            if pc == 0x5020 and (r31 & 0xFFFFFFFF) == 0x8010:
+                pass  # fall through to the 0x5020 block below
+            else:
+                continue
         # framer desc (framer+0xc) + handle (framer+0x28)
         fd = memread(FRAMER + 0xC, 16)
         fh = memread(FRAMER + 0x28, 32)
@@ -309,6 +317,77 @@ def run(s, proc, max_stops, bps=None):
         # 28-byte src desc the prologue memcpy's into framer+0xc — the
         # long-path branch inputs are desc[2]/desc[3] (r26 = desc[3] -
         # acc_in - framer[4]; the buffer-mgmt compare uses desc[3]).
+        # Round 26h cont.10: axBlock_TRUK_LPC's per-word loop tail
+        # (0x8f00 — FIRES, unlike the 0x7ee8 set). r23:22 =
+        # combine(ws+0x1030, 0) at 0x8dfc — the residual queue IS the
+        # row. Dump the live pointers + the stack frame + the row head
+        # to pin the sample/hist/coef streams in the executing path.
+        if pc == 0x8F00:
+            rr = w
+            names = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
+                     "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+                     "r15", "r16", "r17", "r18", "r19", "r20", "r21",
+                     "r22", "r23", "r24", "r25", "r26", "r27"]
+            sel = {nm: (rr[i] & 0xFFFFFFFF if len(rr) > i else 0)
+                   for i, nm in enumerate(names)}
+            print(f"   TL: r17(w#)={sel['r17']:#x} r18={sel['r18']:#x} "
+                  f"r20(row)={sel['r20']:#x} r21={sel['r21']:#x} "
+                  f"r22={sel['r22']:#x} r23={sel['r23']:#x} "
+                  f"r24={sel['r24']:#x} r25={sel['r25']:#x} "
+                  f"r26(shift)={sel['r26']:#x} "
+                  f"r27={sel['r27']:#x} r19(C)={sel['r19']:#x}")
+            # the sample (memw(r21)), the loop count (C+0x29cc), the
+            # coef pointer (r25) + its window
+            smp = memread(sel['r21'], 4)
+            cnt = memread(sel['r19'] + 0x29CC, 4)
+            print(f"   TL sample={smp[0] & 0xffffffff if smp else -1:#x} "
+                  f"count(C+29cc)={cnt[0] & 0xffffffff if cnt else -1:#x}")
+            cp = sel['r25']
+            if 0x2F000 <= cp < 0x62000:
+                cw = memread(cp, 32)
+                print(f"   TL coef@{cp:#x}: {words_hex(cw, 8)}")
+            sp = rr[29] & 0xFFFFFFFF if len(rr) > 29 else 0
+            stk = memread(sp, 0x50)
+            print(f"   TL stk@{sp:#x}: {words_hex(stk, 20)}")
+            rowp = sel['r20']
+            if 0x2F000 <= rowp < 0x62000:
+                roww = memread(rowp, 32)
+                print(f"   TL row@{rowp:#x}: {words_hex(roww, 8)}")
+            # the residual just written (r23-4) and the queues
+            for nm in ("r18", "r23", "r27"):
+                p = sel[nm]
+                if 0x2F000 <= p - 4 < 0x62000:
+                    qv = memread(p - 4, 4)
+                    print(f"   TL [{nm}-4]@{p - 4:#x} = "
+                          f"{qv[0] & 0xffffffff if qv else -1:#x}")
+        # Round 26h cont.10: the AxConvergentRoundS32 entry (0x5020 —
+        # FIRES) is called per-word from AxBlockR3Q (return 0x8010) —
+        # at that instant the registers ARE AxBlockR3Q's live state:
+        # r16=ws, r24=sample ptr (the row producer's sample stream!),
+        # r27=row write ptr, r25=desc. r0/r1 = the (acc<<5) round args.
+        if pc == 0x5020 and (w[31] & 0xFFFFFFFF) == 0x8010:
+            r16v = w[16] & 0xFFFFFFFF
+            r24v = w[24] & 0xFFFFFFFF
+            r27v = w[27] & 0xFFFFFFFF
+            r25v = w[25] & 0xFFFFFFFF
+            print(f"   R3Q@round: ws(r16)={r16v:#x} r24={r24v:#x} "
+                  f"r27(row)={r27v:#x} r25(desc)={r25v:#x} "
+                  f"acc5={w[1] & 0xffffffff:08x}_{w[0] & 0xffffffff:08x}")
+            if 0x2F000 <= r24v < 0x62000:
+                sv = memread(r24v, 4)
+                print(f"   R3Q sample@{r24v:#x} = "
+                      f"{sv[0] & 0xffffffff if sv else -1:#x}")
+            if 0x2F000 <= r25v < 0x62000:
+                dv = memread(r25v + 0x2C, 0x10)
+                if dv and len(dv) >= 4:
+                    print(f"   R3Q desc: [2c]={dv[0] & 0xffffffff:#x} "
+                          f"[30]={dv[1] & 0xffffffff:#x} "
+                          f"[38]={dv[3] & 0xffffffff:#x}")
+                    hp = dv[1] & 0xFFFFFFFF
+                    if 0x2F000 <= hp - 4 < 0x62000:
+                        hw = memread(hp - 4, 8)
+                        print(f"   R3Q hist@{hp - 4:#x}: "
+                              f"{words_hex(hw, 2)}")
         if pc == 0x6F30:
             ad = memread(r2 & 0xFFFFFFFF, 28)
             print(f"   arg3(desc): {words_hex(ad, 7)}")
