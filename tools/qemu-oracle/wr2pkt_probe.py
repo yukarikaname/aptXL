@@ -380,11 +380,16 @@ def run(s, proc, max_stops, bps=None):
         # handle = C (the Wr2Pkt's r1!): byte[0]/[1]/[3] = the framer
         # config (the SetCfg's memb targets!), byte[8] = the create
         # flag; plus the framer's bit-count words.
-        fb = memread(C, 16)
+        fb = memread(0x47310, 16)
         if fb:
             b = fb[0] & 0xffffffff
             print(f"   framer[0:4] = {(b & 0xff):02x} {(b >> 8) & 0xff:02x} "
                   f"{(b >> 16) & 0xff:02x} {(b >> 24) & 0xff:02x}")
+        mb = memread(0x44009, 4)
+        mb2 = memread(0x44035, 4)
+        if mb and mb2:
+            print(f"   mode2(s9)={mb[0] & 0xff:02x} "
+                  f"mode1(s35)={mb2[0] & 0xff:02x}")
         ftb = memread(C + 0x12A5, 4)
         fw = memread(FRAMER, 8)
         print(f"   ft={ftb[0] & 0xff if ftb else -1:#04x} "
@@ -1042,7 +1047,7 @@ def run(s, proc, max_stops, bps=None):
     # Round 26h cont.29: the bitpool state — state+0x54 = the pool
     # (the BitPoolAdjust output), state+0x44 = the numerator, state+4
     # = the bitrate, state+0x70 = the pool-derived mode (85 -> 0x11).
-    fw = memread(C, 8)
+    fw = memread(0x47310, 8)
     if fw:
         b = fw[0] & 0xffffffff
         print(f"   framer_final[0:4] = {(b & 0xff):02x} "
