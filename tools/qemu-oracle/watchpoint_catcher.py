@@ -279,6 +279,7 @@ def main():
                 dump_mem(f"stop#{stops}pc={pc:#07x}")
                 if benign and not os.environ.get("WP_NOSKIP"):
                     print(f"stop #{stops}: SKIP benign pc={pc:#07x} "
+                          f"r0={rr(0):#x} r2={rr(2):#x} "
                           f"r1={r1:#x} r8={rr(8):#x} r20={rr(20):#x} "
                           f"r21={rr(21):#x} r22={rr(22):#x} r23={rr(23):#x}")
                 else:
