@@ -64,6 +64,12 @@ spec.loader.exec_module(op)
 import c4_probe  # noqa: E402
 
 SO = c4_probe.SO
+# Round 26h cont.12: the bisect knob — build the image with the
+# stale-write flips DISABLED (accepting the documented 0x492c-class
+# freezes) to test whether the real flow (AxBlockR3Q's rounds) appears
+# before the first freeze.
+if os.environ.get("QEMU_NOFLIP"):
+    op.patch_qemu_stale_writes = lambda im: (im, 0)
 WR2PKT = 0x6CEC  # AxFramerWr2Pkt entry
 
 # Workspace anchors (the deterministic probe layout — the same absolute

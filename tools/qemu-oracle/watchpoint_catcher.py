@@ -178,6 +178,11 @@ def main():
                             # incl. the [12..20] f2+ pump dest).
                             (0x44000, 0x20), (0x448F0, 0x60),
                             (0x45B80, 0x20),   # C+0x1298 comp / 0x12a5 mode
+                            # Round 26h cont.12: the block-length config
+                            # C+0x32b8 (0x47ba0 — the 0x44d0 source that
+                            # the 0x1e0-clamp copies to C+0x29c8) + the
+                            # C+0x29c8 word itself (0x472b0).
+                            (0x47BA0, 0x20), (0x472B0, 0x10),
                             # round-15v: the Begain-input regions — at a
                             # stop INSIDE Begain these are the Begain-
                             # moment values (C+0x29c8 cap / C+0x29cc N /
