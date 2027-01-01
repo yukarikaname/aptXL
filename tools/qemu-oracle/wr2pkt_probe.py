@@ -365,6 +365,15 @@ def run(s, proc, max_stops, bps=None):
             print(f"   rowA[30:48]: "
                   + " ".join(f"{w & 0xffffffff:08x}"
                              for w in roww[30:48]))
+        # Round 26h cont.36: the framer's length-class bytes — the
+        # handle = C (the Wr2Pkt's r1!): byte[0]/[1]/[3] = the framer
+        # config (the SetCfg's memb targets!), byte[8] = the create
+        # flag; plus the framer's bit-count words.
+        fb = memread(C, 16)
+        if fb:
+            b = fb[0] & 0xffffffff
+            print(f"   framer[0:4] = {(b & 0xff):02x} {(b >> 8) & 0xff:02x} "
+                  f"{(b >> 16) & 0xff:02x} {(b >> 24) & 0xff:02x}")
         ftb = memread(C + 0x12A5, 4)
         fw = memread(FRAMER, 8)
         print(f"   ft={ftb[0] & 0xff if ftb else -1:#04x} "
