@@ -49,7 +49,7 @@ _ARGV = list(sys.argv)
 # c4_probe import (it reads the knobs at import time).
 for k, v in [("C4_INIT6", "1"), ("C4_PRESETCFG", "1"), ("C4_S34", "1"),
              ("C4_POOL", "85"), ("C4_R23", "1"), ("C4_PROFILE", "7"),
-             ("C4_COMP", "8"), ("C4_COMP2", "51"), ("C4_IOPT", "1"),
+             ("C4_COMP", "8"), ("C4_COMP2", "8"), ("C4_IOPT", "1"),
              ("C4_NFRAMES", "4"), ("C4_SETBUF", "1"), ("C4_RESTORE", "1"),
              ("C4_SLEEP", "30")]:
     os.environ.setdefault(k, v)
@@ -308,7 +308,7 @@ def run(s, proc, max_stops, bps=None):
         # 0x5020 walks (the standard per-hit dumps cost 5+ memreads;
         # at 800 stops that dominates). Only the r31==0x8010 dump runs.
         if os.environ.get("R3Q_ONLY"):
-            if pc == 0x5020 and (r31 & 0xFFFFFFFF) == 0x8010:
+            if pc == 0x5020 and (r31 & 0xFFFFFFFF) in (0x8010, 0x8014):
                 pass  # fall through to the 0x5020 block below
             else:
                 continue
@@ -389,7 +389,8 @@ def run(s, proc, max_stops, bps=None):
         # at that instant the registers ARE AxBlockR3Q's live state:
         # r16=ws, r24=sample ptr (the row producer's sample stream!),
         # r27=row write ptr, r25=desc. r0/r1 = the (acc<<5) round args.
-        if pc == 0x5020 and (w[31] & 0xFFFFFFFF) == 0x8010:
+        if pc == 0x5020 and ((w[31] & 0xFFFFFFFF) == 0x8010
+                             or (w[31] & 0xFFFFFFFF) == 0x8014):
             r16v = w[16] & 0xFFFFFFFF
             r24v = w[24] & 0xFFFFFFFF
             r27v = w[27] & 0xFFFFFFFF

@@ -183,6 +183,11 @@ def main():
                             # the 0x1e0-clamp copies to C+0x29c8) + the
                             # C+0x29c8 word itself (0x472b0).
                             (0x47BA0, 0x20), (0x472B0, 0x10),
+                            # Round 26h cont.13: the OUT io struct
+                            # (ENC_IO = 0x4e000) +0x32b8 — the 0x44d0
+                            # config source — plus its byte-fill loop
+                            # context (0xa1e0..0xa200).
+                            (0x512B0, 0x20),
                             # round-15v: the Begain-input regions — at a
                             # stop INSIDE Begain these are the Begain-
                             # moment values (C+0x29c8 cap / C+0x29cc N /
