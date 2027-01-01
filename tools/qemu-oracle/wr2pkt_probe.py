@@ -915,20 +915,22 @@ def run(s, proc, max_stops, bps=None):
         if stops >= max_stops:
             break
         # the skip dance: remove, step past the entry, re-add.
-        # Round 26h cont.11: ONE single-step does not clear a
-        # multi-instruction packet — at 0x5020 the guest re-stopped at
-        # the same pc forever (40005 identical hits, r0/r1 frozen at
-        # (0,0), the encode never advanced). Step until the pc leaves
-        # the breakpoint address (Hexagon packets = up to 4 words).
+        # Round 26h cont.19: the SINGLE-STEP `s` DOES NOT STOP on this
+        # QEMU hexagon — each `s` runs to the next breakpoint or the
+        # encode end (the 10s recv timeout × 6 steps = the 56s/hit
+        # measured at 0x6cec: 16 hits × 56s = the 900s GUARD exactly).
+        # The leapfrog instead: remove the bp, drop a TEMPORARY Z0 at
+        # bp+4 (the next word — the packet continues there), continue
+        # (stops at bp+4 immediately), remove the temp, re-add the
+        # original. Two stops per site, no single-step involved.
         s.sendall(pkt(f"z0,{WR2PKT:x},4".encode()))
         recv_pkt(5)
-        for _ in range(6):
-            s.sendall(pkt(b"s"))
-            recv_pkt(10)
-            pcn = regs()
-            pcn_v = pcn[41] & 0xFFFFFFFF if len(pcn) > 41 else 0
-            if pcn_v != WR2PKT:
-                break
+        s.sendall(pkt(f"Z0,{WR2PKT + 4:x},4".encode()))
+        recv_pkt(5)
+        s.sendall(pkt(b"c"))
+        recv_pkt(20)
+        s.sendall(pkt(f"z0,{WR2PKT + 4:x},4".encode()))
+        recv_pkt(5)
         s.sendall(pkt(f"Z0,{WR2PKT:x},4".encode()))
         recv_pkt(5)
 
