@@ -135,6 +135,15 @@ def main():
         inasm = os.environ.get("QEMU_INASM")
         if inasm:
             qemu_args += ["-d", "in_asm", "-D", inasm]
+        # Round 26h cont.9: the Z0 breakpoints at 0x7ee8/0x8694/0x63d0
+        # stopped firing after the 05:27-05:45 captures (six appended
+        # "no stop" runs in op480_ctlstate.log) while 0x6cec/0x5020
+        # kept firing — the TCG TB-cache chains past the breakpoint
+        # check for TBs entered from a chained predecessor. QEMU
+        # ONE-INSN-PER-TB collapses the chaining (every instruction a
+        # TB — the breakpoint check runs at every fetch). QEMU_ONESTEP=1.
+        if os.environ.get("QEMU_ONESTEP"):
+            qemu_args += ["-accel", "tcg,one-insn-per-tb=on"]
         proc = subprocess.Popen(
             qemu_args,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -254,7 +263,10 @@ def run(s, proc, max_stops, bps=None):
         if time.time() >= DEADLINE:
             hard_abort("main-loop deadline")
         s.sendall(pkt(b"c"))
-        reply = recv_pkt(20)
+        # Round 26h cont.9: the 20s wait was marginal — the first
+        # breakpoint can land past it on a cold cache (the successful
+        # ctlstate run itself carries six "no stop" lines). 90s.
+        reply = recv_pkt(90)
         if not reply or reply[:1] not in (b"+", b"$"):
             print("no stop — the run finished / breakpoint never re-fired")
             break
@@ -312,6 +324,22 @@ def run(s, proc, max_stops, bps=None):
             r2v = (w[2] if len(w) > 2 else 0) & 0xFFFFFFFF
             r3v = (w[3] if len(w) > 3 else 0) & 0xFFFFFFFF
             print(f"            r2={r2v:#x} r3={r3v:#x}")
+            # Round 26h cont.9: the r2 HANDLE — [r2+0] = the sample
+            # pointer (the MAC's r24 source, 0x8018 `r17 = memw(r24)`),
+            # [r2+4] = the word count (the outer loop bound, 0x80b4).
+            # The vendor's row-producer sample stream — the mirror
+            # feeds the pump row; the f1 -1 codes need the actual
+            # buffer.
+            if 0x2F000 <= r2v < 0x62000:
+                hnd = memread(r2v, 8)
+                if hnd and len(hnd) >= 2:
+                    smp_p = hnd[0] & 0xFFFFFFFF
+                    smp_n = hnd[1] & 0xFFFFFFFF
+                    print(f"   r2 hnd: [0]={smp_p:#x} [4](count)={smp_n:#x}")
+                    if 0x2F000 <= smp_p < 0x62000 and 0 < smp_n <= 0x400:
+                        sw = memread(smp_p, 64)
+                        if sw:
+                            print(f"   samp@{smp_p:#x}: {words_hex(sw, 16)}")
             if 0x2F000 <= r1v < 0x62000:
                 bits = memread(r1v + 0x20, 4)
                 head = memread(r1v, 16)
