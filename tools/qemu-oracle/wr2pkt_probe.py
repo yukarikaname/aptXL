@@ -1012,6 +1012,14 @@ def run(s, proc, max_stops, bps=None):
             print(f"   OUT+{i * 4:#05x}: "
                   + " ".join(f"{w & 0xffffffff:08x}"
                              for w in full[i:i + 16]))
+    # Round 26h cont.29: the bitpool state — state+0x54 = the pool
+    # (the BitPoolAdjust output), state+0x44 = the numerator, state+4
+    # = the bitrate, state+0x70 = the pool-derived mode (85 -> 0x11).
+    for nm, a in (("pool(0x54)", 0x44054), ("num(0x44)", 0x44044),
+                  ("rate(4)", 0x44004), ("p70", 0x44070)):
+        wv = memread(a, 4)
+        print(f"   {nm} = {wv[0] & 0xffffffff:#x}" if wv
+              else f"   {nm} = unreadable")
     for nm, a in (("rowB", 0x39070), ("rowA", 0x3B7D0)):
         rw = memread(a, 256)
         if rw:
