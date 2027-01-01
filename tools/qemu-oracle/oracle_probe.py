@@ -183,6 +183,19 @@ QEMU_STALE_WRITE_EXCLUDE = frozenset((
 # unobservable inside the TB, and cross-TB reads are fresh anyway. The
 # vendor consumes same-packet values via .new reads (fresh under the quirk).
 QEMU_JUMP_PACKET_UNFLIPS = frozenset((
+    # 0x8F38/0x8F3C (round 26h cont.11): the TRUK_LPC loop-back packet
+    # [0x8f38 `r21 = addasl(r21,r3,#2)`, 0x8f3c `if (p0) jump 0x8e20`].
+    # The flips split the packet and misplace the jump target (+4, the
+    # documented parse-bit hazard) — the loop re-enters mid-packet and
+    # the encode spins in endless (acc=0) rounds: AxBlockR3Q's rounds
+    # (r31=0x8010) never appeared in 200k observations and the flow
+    # never reached the coef computation. The flip is UNNECESSARY
+    # here: the r21 write's next plain read is the loop body — a
+    # cross-packet (fresh) read; the stale-write quirk is only
+    # observable for same-packet plain reads. 0x8F00 (the loop-tail
+    # `r24 = add(r24,#4)`) is unflipped for the same packet-split
+    # reason.
+    0x8F38, 0x8F3C, 0x8F00,
     0x3934, 0x3FE8, 0x4144, 0x4AFC, 0x55F4, 0x5638, 0x5644, 0x5694,
     0x56C0, 0x56E8, 0x586C, 0x5960, 0x5A3C, 0x5A48, 0x5A94, 0x5AE0,
     0x5B48, 0x5BF8, 0x5C24, 0x5C48, 0x65FC, 0x692C, 0x7050, 0x72DC,

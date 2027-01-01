@@ -126,6 +126,7 @@ def main():
         op.sh([op._tool("llvm-objcopy"), "-O", "binary", oo, dp])
         flat = op.merge_image_driver(image, dp)
         open(ip, "wb").write(flat)
+        globals()["_IMG_PATH"] = ip
         qemu_args = [op.QEMU, "-machine", "virt",
                     "-device", f"loader,file={ip},addr=0x0",
                     "-display", "none", "-S", "-gdb", f"tcp::{port}"]
@@ -278,6 +279,23 @@ def run(s, proc, max_stops, bps=None):
         r2 = w[2] if len(w) > 2 else 0
         r31 = w[31] if len(w) > 31 else 0
         stops += 1
+        # Round 26h cont.11: the STALE-WRITE POLICE. A runtime store
+        # corrupted the guest's own code at 0x8f00 (readback
+        # 0xb018c098 vs the .so's 0xb0184098) — the corrupted tail
+        # instruction loops the encode forever (40005 identical
+        # (0,0) rounds at 0x5020; the 05:27 run without the
+        # corruption ran AxBlockR3Q 16x and produced real output).
+        # Check the known sites every stop and write the original
+        # word back via the gdbstub M packet.
+        if os.environ.get("R3Q_POLICE", "1"):
+            for wa, wo in ((0x8F00, 0xB0184098), (0x63D0, 0x75424120)):
+                wv = memread(wa, 4)
+                if wv and (wv[0] & 0xFFFFFFFF) != wo:
+                    print(f"   POLICE: {wa:#x} = {wv[0] & 0xffffffff:#010x}"
+                          f" != {wo:#010x} — repairing")
+                    b = wo.to_bytes(4, "little").hex()
+                    s.sendall(pkt(f"M{wa:x},4:{b}".encode()))
+                    recv_pkt(5)
         print(f"== hit #{stops}: pc={pc:#x} r31={r31 & 0xffffffff:#x} "
               f"r0={r0 & 0xffffffff:#x} r1={r1 & 0xffffffff:#x}")
         # Round 26h cont.10: R3Q_ONLY — the fast path for the deep
@@ -863,14 +881,66 @@ def run(s, proc, max_stops, bps=None):
         sys.stdout.flush()
         if stops >= max_stops:
             break
-        # the skip dance: remove, step past the entry, re-add
+        # the skip dance: remove, step past the entry, re-add.
+        # Round 26h cont.11: ONE single-step does not clear a
+        # multi-instruction packet — at 0x5020 the guest re-stopped at
+        # the same pc forever (40005 identical hits, r0/r1 frozen at
+        # (0,0), the encode never advanced). Step until the pc leaves
+        # the breakpoint address (Hexagon packets = up to 4 words).
         s.sendall(pkt(f"z0,{WR2PKT:x},4".encode()))
         recv_pkt(5)
-        s.sendall(pkt(b"s"))
-        recv_pkt(10)
+        for _ in range(6):
+            s.sendall(pkt(b"s"))
+            recv_pkt(10)
+            pcn = regs()
+            pcn_v = pcn[41] & 0xFFFFFFFF if len(pcn) > 41 else 0
+            if pcn_v != WR2PKT:
+                break
         s.sendall(pkt(f"Z0,{WR2PKT:x},4".encode()))
         recv_pkt(5)
 
+    # Round 26h cont.11: the Z0-integrity check — if the gdbstub's Z0
+    # PATCHES guest code (and the restore is imperfect), the breakpoint
+    # words differ from the .so bytes after the run and the flow itself
+    # is config-dependent. .so originals: 0x7ee8=c4054367, 0x5020=
+    # f501c002, 0x8f00=b0184098, 0x6cec=?, 0x89e0=5bff54b8.
+    print("Z0 integrity:")
+    for addr, orig in ((0x7EE8, 0xC4054367), (0x5020, 0xF501C002),
+                       (0x8F00, 0xB0184098), (0x89E0, 0x5BFF54B8),
+                       (0x63D0, None)):
+        wv = memread(addr, 4)
+        cur = wv[0] & 0xFFFFFFFF if wv else None
+        tag = "OK" if (orig is None or cur == orig) else "PATCHED!"
+        print(f"   {addr:#x}: {cur:#010x} (so={orig and f'{orig:#010x}'}) {tag}")
+    # Round 26h cont.11: the FULL-IMAGE diff — read the guest's code
+    # region back and compare against the freshly-built flat image.
+    # The stale-write quirk corrupts guest CODE at runtime (0x8f00
+    # was caught by the police); this finds EVERY corrupted word.
+    try:
+        flat = open(globals().get("_IMG_PATH", ""), "rb").read()
+        chunk = 4096
+        diffs = 0
+        for off in range(0, min(len(flat), 0x11000), chunk):
+            seg = memread(off, min(chunk, len(flat) - off))
+            if not seg:
+                continue
+            want = flat[off:off + 4 * len(seg)]
+            got = b"".join((w & 0xFFFFFFFF).to_bytes(4, "little")
+                           for w in seg)
+            if want[:len(got)] != got:
+                for i in range(0, len(got), 4):
+                    a, b = want[i:i + 4], got[i:i + 4]
+                    if a != b:
+                        print(f"   IMGDIFF {off + i:#x}: "
+                              f"guest={b.hex()} image={a.hex()}")
+                        diffs += 1
+                        if diffs > 40:
+                            break
+            if diffs > 40:
+                break
+        print(f"   imgdiff total (capped 40): {diffs}")
+    except Exception as e:
+        print(f"   imgdiff skipped: {e}")
     # final state: ENC_OUT + the per-frame field blocks (OUT0/B.wp/
     # data0 per frame at R+0x40+i*0x30) — the same words c4_probe
     # prints, for correlating the hit sequence with the frames.
