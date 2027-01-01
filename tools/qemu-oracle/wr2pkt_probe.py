@@ -1038,7 +1038,8 @@ def run(s, proc, max_stops, bps=None):
               f"{(b >> 8) & 0xff:02x} {(b >> 16) & 0xff:02x} "
               f"{(b >> 24) & 0xff:02x}")
     for nm, a in (("pool(0x54)", 0x44054), ("num(0x44)", 0x44044),
-                  ("rate(4)", 0x44004), ("p70", 0x44070)):
+                  ("rate(4)", 0x44004), ("p70", 0x44070),
+                  ("s3c(0x3c)", 0x4403C), ("s38", 0x44038)):
         wv = memread(a, 4)
         print(f"   {nm} = {wv[0] & 0xffffffff:#x}" if wv
               else f"   {nm} = unreadable")
