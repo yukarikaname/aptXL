@@ -1037,6 +1037,14 @@ def run(s, proc, max_stops, bps=None):
         print(f"   framer_final[0:4] = {(b & 0xff):02x} "
               f"{(b >> 8) & 0xff:02x} {(b >> 16) & 0xff:02x} "
               f"{(b >> 24) & 0xff:02x}")
+    # Round 26h cont.46: the compression-config BYTE TABLE — the
+    # COMP2 = the index; the table[COMP2] = the config entry.
+    tbl = memread(0x44000, 0x800)
+    if tbl:
+        for i in range(0, len(tbl), 32):
+            print(f"   TBL+{i:#05x}: "
+                  + " ".join(f"{w & 0xffffffff:08x}"
+                             for w in tbl[i:i + 32]))
     for nm, a in (("pool(0x54)", 0x44054), ("num(0x44)", 0x44044),
                   ("rate(4)", 0x44004), ("p70", 0x44070),
                   ("s3c(0x3c)", 0x4403C), ("s38", 0x44038)):
