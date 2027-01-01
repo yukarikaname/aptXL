@@ -352,6 +352,16 @@ def run(s, proc, max_stops, bps=None):
         # (C+0x12a5) + the framer[0x0..0x8] window (the gate bytes +
         # framer[4]) — the long-path carry mirror needs the exact
         # Begain-time framer state (desc.x/acc_in/framer4/ft).
+        # Round 26h cont.22: the per-stop ROW dump — the rowA
+        # (wsA+0x1030 = the mirror's comparison address) head + the
+        # 240-word midpoint, per packet stop: the per-frame row
+        # evolution with COMP2=-5 (the encode completes now).
+        roww = memread(0x3B7D0, 0x400)
+        if roww:
+            print(f"   rowA[0:12]: {words_hex(roww, 12)}")
+            print(f"   rowA[234:246]: "
+                  + " ".join(f"{w & 0xffffffff:08x}"
+                             for w in roww[234:246]))
         ftb = memread(C + 0x12A5, 4)
         fw = memread(FRAMER, 8)
         print(f"   ft={ftb[0] & 0xff if ftb else -1:#04x} "
