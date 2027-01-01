@@ -994,6 +994,15 @@ def run(s, proc, max_stops, bps=None):
     # Round 26h cont.21: the ROW dumps — the real flow's row producer
     # writes wsB-based rows (the capture: r16=0x38040, r27=0x39070 =
     # ws+0x1030). Read the row head + tail for the final-frame check.
+    # Round 26h cont.23: the PACKET buffers — ENC_OUT = 0x5E000, the
+    # per-frame packets at the desc offsets (bufA = OUT, bufB = OUT+
+    # 0x800, bufC = OUT+0x1000): the vendor's f0-f3 packets = the
+    # DIRECT mirror comparison.
+    for nm, a, ln in (("pktA", 0x5E000, 0x60), ("pktB", 0x5E800, 0x60),
+                      ("pktC", 0x5F000, 0x60)):
+        pw = memread(a, ln)
+        if pw:
+            print(f"   {nm}@{a:#x}: {words_hex(pw, 16)}")
     for nm, a in (("rowB", 0x39070), ("rowA", 0x3B7D0)):
         rw = memread(a, 256)
         if rw:
